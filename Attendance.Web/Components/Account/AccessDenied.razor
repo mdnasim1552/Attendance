@@ -1,0 +1,23 @@
+@page "/access-denied"
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@layout AccountLayout
+@inject NavigationManager Nav
+
+<PageTitle>No access</PageTitle>
+
+<p class="text-center">This page is only for the super admin.</p>
+<a class="btn btn-primary w-100" href="">Go to the dashboard</a>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    protected override void OnInitialized()
+    {
+        // Not denied, just not ready: the password must be chosen first.
+        if (HttpContext.User.Identity?.IsAuthenticated == true &&
+            HttpContext.User.FindFirst(AccountService.PasswordClaim)?.Value != AccountService.PasswordSet)
+            Nav.NavigateTo("change-password");
+    }
+}

@@ -1,0 +1,87 @@
+.topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.5rem;
+    padding: 0.6rem 1.25rem;
+    background: #1f2937;
+    color: #fff;
+}
+
+.brand {
+    color: #fff;
+    font-weight: 700;
+    font-size: 1.1rem;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.brand span {
+    font-weight: 400;
+    color: #9ca3af;
+}
+
+.topnav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    flex: 1;
+}
+
+.topnav ::deep a {
+    color: #d1d5db;
+    text-decoration: none;
+    padding: 0.35rem 0.75rem;
+    border-radius: 0.375rem;
+}
+
+.topnav ::deep a:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+}
+
+.topnav ::deep a.active {
+    background: rgba(255, 255, 255, 0.15);
+    color: #fff;
+}
+
+.topuser {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-left: auto;
+}
+
+.topuser a {
+    color: #d1d5db;
+    text-decoration: none;
+}
+
+.topuser form {
+    margin: 0;
+}
+
+.content {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 1.25rem;
+}
+
+#blazor-error-ui {
+    background: lightyellow;
+    bottom: 0;
+    box-shadow: 0 -1px 2px rgba(0, 0, 0, 0.2);
+    display: none;
+    left: 0;
+    padding: 0.6rem 1.25rem 0.7rem 1.25rem;
+    position: fixed;
+    width: 100%;
+    z-index: 1000;
+}
+
+#blazor-error-ui .dismiss {
+    cursor: pointer;
+    position: absolute;
+    right: 0.75rem;
+    top: 0.5rem;
+}

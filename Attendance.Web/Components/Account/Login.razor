@@ -1,0 +1,72 @@
+@page "/login"
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@layout AccountLayout
+@using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Authentication.Cookies
+@inject AccountService Accounts
+@inject NavigationManager Nav
+
+@* Staff: their name and, the first time, their ID (like M00012) as the password. *@
+
+<PageTitle>Sign in</PageTitle>
+
+@if (_error is not null)
+{
+    <div class="alert alert-danger py-2">@_error</div>
+}
+
+<EditForm Model="Input" method="post" OnSubmit="SignInAsync" FormName="login">
+    <div class="mb-3">
+        <label class="field-label mb-1" for="user">Your name</label>
+        <InputText id="user" class="form-control" @bind-Value="Input.UserName" autocomplete="username" autofocus placeholder="e.g. Rifat Hasan" />
+        <div class="form-text">Or your ID, like M00012.</div>
+    </div>
+    <div class="mb-3">
+        <label class="field-label mb-1" for="password">Password</label>
+        <InputText id="password" type="password" class="form-control" @bind-Value="Input.Password" autocomplete="current-password" />
+        <div class="form-text">First time? Your password is your ID (like M00012). You will then choose your own.</div>
+    </div>
+    <button type="submit" class="btn btn-primary w-100">Sign in</button>
+</EditForm>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromForm]
+    private LoginInput Input { get; set; } = default!;
+
+    protected override void OnInitialized() => Input ??= new();
+
+    [SupplyParameterFromQuery]
+    private string? ReturnUrl { get; set; }
+
+    private string? _error;
+
+    private async Task SignInAsync()
+    {
+        var check = await Accounts.CheckAsync(Input.UserName, Input.Password, HttpContext.Connection.RemoteIpAddress?.ToString());
+        if (check.User is not { } user)
+        {
+            _error = check.Error;
+            Input.Password = "";
+            return;
+        }
+
+        await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
+            AccountService.Principal(user, CookieAuthenticationDefaults.AuthenticationScheme),
+            new AuthenticationProperties { IsPersistent = true });
+        Nav.NavigateTo(user.MustChangePassword ? "change-password" : SafeReturnUrl());
+    }
+
+    /// <summary>Only addresses on this site (no "//other.site" or "https://…").</summary>
+    private string SafeReturnUrl() =>
+        ReturnUrl is { Length: > 1 } url && url.StartsWith('/') && !url.StartsWith("//") && !url.StartsWith("/\\") ? url : "/";
+
+    private sealed class LoginInput
+    {
+        public string? UserName { get; set; }
+        public string? Password { get; set; }
+    }
+}

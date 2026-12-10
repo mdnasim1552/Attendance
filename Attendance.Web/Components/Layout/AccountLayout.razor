@@ -1,0 +1,12 @@
+@inherits LayoutComponentBase
+@inject SettingsService Settings
+
+@* Sign-in pages: a card in the middle of the screen. *@
+
+<div class="account-page">
+    <div class="account-card">
+        <div class="account-brand">@Settings.Current.OfficeName</div>
+        <div class="account-sub">Attendance</div>
+        @Body
+    </div>
+</div>

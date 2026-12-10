@@ -1,0 +1,19 @@
+@inject NavigationManager Nav
+
+@* Not allowed here: sign in, choose a password first, or "no access". *@
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> State { get; set; } = default!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await State).User;
+        if (user.Identity?.IsAuthenticated != true)
+            Nav.NavigateTo($"login?returnUrl={Uri.EscapeDataString("/" + Nav.ToBaseRelativePath(Nav.Uri))}", forceLoad: true);
+        else if (user.FindFirst(AccountService.PasswordClaim)?.Value != AccountService.PasswordSet)
+            Nav.NavigateTo("change-password", forceLoad: true);
+        else
+            Nav.NavigateTo("access-denied", forceLoad: true);
+    }
+}

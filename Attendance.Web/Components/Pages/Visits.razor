@@ -1,0 +1,158 @@
+@page "/visits"
+@inject ReportService Reports
+@inject SettingsService Settings
+
+@* Every visit of the period, newest first, and how many came each day. *@
+
+<PageTitle>Visits</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Visits</h1>
+        <p class="page-subtitle">Every check-in and check-out of the period.</p>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-body filters">
+        @if (_viewer?.SeesEveryone == true)
+        {
+            <div class="field wide">
+                <label class="field-label" for="member">Person</label>
+                <select id="member" class="form-select" @bind="_memberId" @bind:after="LoadAsync">
+                    <option value="">Everyone</option>
+                    @foreach (var m in _members)
+                    {
+                        <option value="@m.UserId">@m.Code · @m.Name</option>
+                    }
+                </select>
+            </div>
+        }
+        <div class="field">
+            <label class="field-label" for="from">From</label>
+            <input id="from" type="date" class="form-control" @bind="_from" />
+        </div>
+        <div class="field">
+            <label class="field-label" for="to">To</label>
+            <input id="to" type="date" class="form-control" @bind="_to" />
+        </div>
+        <button class="btn btn-primary" disabled="@_busy" @onclick="LoadAsync">Show</button>
+        <div class="btn-group">
+            <button class="btn btn-outline-secondary" @onclick="() => SetAsync(0)">Today</button>
+            <button class="btn btn-outline-secondary" @onclick="() => SetAsync(6)">7 days</button>
+            <button class="btn btn-outline-secondary" @onclick="() => SetAsync(29)">30 days</button>
+        </div>
+        <span class="ms-auto text-muted">Visits: <strong>@_visits.Count</strong> · People: <strong>@_visits.Select(v => v.UserId).Distinct().Count()</strong></span>
+    </div>
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger mx-3">@_error</div>
+    }
+</div>
+
+@if (_days.Count > 1)
+{
+    <div class="card mb-3">
+        <div class="card-body">
+            <h2 class="section-title">Visits per day</h2>
+            <DayChart Days="_days.TakeLast(31).ToList()" />
+        </div>
+    </div>
+}
+
+<div class="card">
+    <div class="card-body">
+        <div class="table-responsive" style="max-height: 65vh">
+            <table class="table table-sm table-hover align-middle mb-0">
+                <thead class="table-light sticky-top">
+                    <tr>
+                        <th>Date</th>
+                        @if (_viewer?.SeesEveryone == true)
+                        {
+                            <th>Name</th>
+                        }
+                        <th>In</th><th>Out</th><th class="text-end">Time inside</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var v in _visits)
+                    {
+                        <tr>
+                            <td class="text-nowrap">@v.CheckIn.ToString("ddd, dd-MMM-yyyy")</td>
+                            @if (_viewer?.SeesEveryone == true)
+                            {
+                                <td>
+                                    <span class="text-muted small me-1">@v.Code</span>@v.Name
+                                </td>
+                            }
+                            <td class="text-nowrap">@v.CheckIn.ToString("h:mm tt")</td>
+                            <td class="text-nowrap">@(v.CheckOut?.ToString("h:mm tt") ?? "—")</td>
+                            <td class="text-end text-nowrap">@ReportService.FormatDuration(v.Duration)</td>
+                        </tr>
+                    }
+                    @if (_visits.Count == 0)
+                    {
+                        <tr class="empty-row"><td colspan="5">@(_loaded ? "No visits in this period." : "Loading…")</td></tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> State { get; set; } = default!;
+
+    private Viewer? _viewer;
+    private DateTime _from;
+    private DateTime _to;
+    private int? _memberId;
+    private List<MemberChoice> _members = [];
+    private List<VisitRow> _visits = [];
+    private List<DayCount> _days = [];
+    private bool _busy;
+    private bool _loaded;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _to = Settings.Today;
+        _from = _to.AddDays(-6);
+        _viewer = Reports.ViewerFor((await State).User);
+        if (_viewer.SeesEveryone)
+            _members = await Reports.GetMemberChoicesAsync(_viewer);
+        await LoadAsync();
+    }
+
+    private Task SetAsync(int daysBack)
+    {
+        _to = Settings.Today;
+        _from = _to.AddDays(-daysBack);
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_viewer is null)
+            return;
+        if (_to < _from)
+            (_from, _to) = (_to, _from);
+        _busy = true;
+        _error = null;
+        try
+        {
+            _visits = await Reports.GetVisitsAsync(_viewer, _from, _to, _memberId);
+            _days = ReportService.CountByDay(_visits, _from, _to);
+        }
+        catch (InvalidOperationException ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            _loaded = true;
+        }
+    }
+}

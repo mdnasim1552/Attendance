@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Attendance.Bridge/Attendance.Bridge.csproj" />
+  <Project Path="Attendance.Tests/Attendance.Tests.csproj" />
+  <Project Path="Attendance.Web/Attendance.Web.csproj" />
+</Solution>

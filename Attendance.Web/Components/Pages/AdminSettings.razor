@@ -1,0 +1,260 @@
+@page "/admin/settings"
+@attribute [Authorize(Roles = Roles.SuperAdmin)]
+@inject SettingsService Settings
+@inject BridgeService Bridge
+@inject NavigationManager Nav
+
+@* Office name, time zone, what staff may see; the Attendance Bridge: its key, how it is doing, and asking the machine for data. *@
+
+<PageTitle>Settings</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Settings</h1>
+        <p class="page-subtitle">Only the super admin sees this page.</p>
+    </div>
+</div>
+
+@if (_message is not null)
+{
+    <div class="alert @(_messageIsError ? "alert-danger" : "alert-success") py-2">@_message</div>
+}
+
+<div class="row g-3">
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-body">
+                <h2 class="section-title">General</h2>
+                <div class="mb-3">
+                    <label class="field-label mb-1" for="office">Office name</label>
+                    <input id="office" class="form-control" @bind="_officeName" maxlength="100" />
+                </div>
+                <div class="mb-3">
+                    <label class="field-label mb-1" for="zone">Office time zone</label>
+                    <select id="zone" class="form-select" @bind="_timeZone">
+                        @foreach (var (id, text) in SettingsService.TimeZones)
+                        {
+                            <option value="@id">@text</option>
+                        }
+                    </select>
+                    <div class="form-text">Decides what "today" is. Office time now: @Settings.Now.ToString("dd-MMM h:mm tt").</div>
+                </div>
+                <div class="form-check mb-3">
+                    <input id="everyone" class="form-check-input" type="checkbox" @bind="_membersSeeEveryone" />
+                    <label class="form-check-label" for="everyone">Staff can see everyone's attendance</label>
+                    <div class="form-text">Off: each person sees only their own visits and reports.</div>
+                </div>
+                <button class="btn btn-primary" @onclick="SaveAsync">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-body">
+                <h2 class="section-title">Attendance Bridge</h2>
+                <p class="text-muted small">
+                    The bridge is a small Windows service on an office PC. It receives the machine's punches on the office network
+                    and sends them here. In the bridge's <code>appsettings.json</code> enter:
+                </p>
+                <dl class="row small mb-2">
+                    <dt class="col-4">ServerUrl</dt>
+                    <dd class="col-8"><code>@Nav.BaseUri.TrimEnd('/')</code></dd>
+                    <dt class="col-4">ApiKey</dt>
+                    <dd class="col-8">
+                        @if (_newKey is not null)
+                        {
+                            <div class="key-box mb-1">@_newKey</div>
+                            <div class="text-danger">Copy it now: it is shown only once. The old key no longer works.</div>
+                        }
+                        else if (_key?.Exists == true)
+                        {
+                            <span>ends with <code>…@_key.Hint</code>, made @_key.CreatedAt?.ToString("dd-MMM-yyyy h:mm tt")</span>
+                        }
+                        else
+                        {
+                            <span class="text-warning">No key yet: make one.</span>
+                        }
+                    </dd>
+                </dl>
+                @if (_confirmKey)
+                {
+                    <div class="alert alert-warning py-2 small">
+                        A new key stops the old one at once: the bridge stops sending until you put the new key in its settings.
+                        <div class="mt-2">
+                            <button class="btn btn-sm btn-warning" @onclick="NewKeyAsync">Yes, make a new key</button>
+                            <button class="btn btn-sm btn-link" @onclick="() => _confirmKey = false">Cancel</button>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <button class="btn btn-outline-primary" @onclick="KeyButtonAsync">@(_key?.Exists == true ? "Make a new key" : "Make a key")</button>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3 mt-0">
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-body">
+                <div class="d-flex align-items-center mb-2">
+                    <h2 class="section-title mb-0 me-auto">Bridge and machine status</h2>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="LoadAsync">Refresh</button>
+                </div>
+                @if (BridgeHealth.Problem(_state, Settings.Now) is { } problem)
+                {
+                    <div class="alert alert-warning py-2 small">@problem</div>
+                }
+                else
+                {
+                    <div class="alert alert-success py-2 small">The bridge and the machine are connected.</div>
+                }
+                @if (_state is { } s)
+                {
+                    <dl class="row small mb-0">
+                        <dt class="col-5">Bridge last reported</dt>
+                        <dd class="col-7">@s.At.ToString("dd-MMM h:mm:ss tt") <span class="text-muted">from @s.FromAddress</span></dd>
+                        <dt class="col-5">Bridge version</dt>
+                        <dd class="col-7">@(s.Status.Version ?? "—")</dd>
+                        <dt class="col-5">Machine serial number</dt>
+                        <dd class="col-7">@(s.Status.MachineSerial ?? "—")</dd>
+                        <dt class="col-5">Machine last contact</dt>
+                        <dd class="col-7">@(s.Status.MachineLastContact?.ToString("dd-MMM h:mm:ss tt") ?? "never")</dd>
+                        <dt class="col-5">Punches waiting on the PC</dt>
+                        <dd class="col-7 @(s.Status.PunchesWaiting > 0 ? "text-warning" : "")">@s.Status.PunchesWaiting</dd>
+                    </dl>
+                }
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-body">
+                <h2 class="section-title">Ask the machine</h2>
+                <p class="text-muted small">
+                    Sent to the bridge at its next report (within a minute), which passes it to the machine.
+                    The answers appear in the list below.
+                </p>
+                <div class="d-flex flex-wrap align-items-end gap-2 mb-3">
+                    <button class="btn btn-outline-primary" @onclick="AskUsersAsync">Get users and names</button>
+                </div>
+                <div class="filters">
+                    <div class="field">
+                        <label class="field-label" for="from">Old punches from</label>
+                        <input id="from" type="date" class="form-control" @bind="_from" />
+                    </div>
+                    <div class="field">
+                        <label class="field-label" for="to">To</label>
+                        <input id="to" type="date" class="form-control" @bind="_to" />
+                    </div>
+                    <button class="btn btn-outline-primary" @onclick="AskPunchesAsync">Get punches</button>
+                </div>
+                @if (_pending is { } p)
+                {
+                    <div class="small text-muted mt-3">
+                        Waiting for the bridge (asked @p.AskedAt.ToString("h:mm tt")):
+                        @string.Join(" and ", new[] { p.GetUsers ? "users" : null, p.PunchesFrom is DateTime f ? $"punches {f:dd-MMM} – {p.PunchesTo:dd-MMM-yyyy}" : null }.Where(t => t is not null))
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-body">
+        <h2 class="section-title">What the bridge sent</h2>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead class="table-light"><tr><th>When</th><th>From</th><th>Result</th></tr></thead>
+                <tbody>
+                    @foreach (var l in _log)
+                    {
+                        <tr>
+                            <td class="text-nowrap">@l.At.ToString("dd-MMM h:mm:ss tt")</td>
+                            <td class="text-nowrap small text-muted">@l.FromAddress</td>
+                            <td class="small @(l.Success ? "" : "text-danger")">@l.Text</td>
+                        </tr>
+                    }
+                    @if (_log.Count == 0)
+                    {
+                        <tr class="empty-row"><td colspan="3">Nothing yet.</td></tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+@code {
+    private string _officeName = "";
+    private string _timeZone = "";
+    private bool _membersSeeEveryone;
+    private string? _message;
+    private bool _messageIsError;
+    private ApiKeyInfo? _key;
+    private string? _newKey;
+    private bool _confirmKey;
+    private BridgeState? _state;
+    private PendingRequests? _pending;
+    private DateTime _from;
+    private DateTime _to;
+    private List<SyncLog> _log = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        var current = Settings.Current;
+        (_officeName, _timeZone, _membersSeeEveryone) = (current.OfficeName, current.TimeZoneId, current.MembersSeeEveryone);
+        _to = Settings.Today;
+        _from = _to.AddDays(-29);
+        _key = await Settings.GetApiKeyInfoAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _state = await Bridge.GetStateAsync();
+        _pending = await Bridge.GetPendingAsync();
+        _log = await Bridge.GetLogAsync(30);
+    }
+
+    private async Task SaveAsync()
+    {
+        var error = await Settings.SaveAsync(new AppSettings(_officeName, _timeZone, _membersSeeEveryone));
+        Show(error, "Saved.");
+    }
+
+    private async Task AskUsersAsync()
+    {
+        Show(await Bridge.RequestAsync(true, null, null), "Asked for the machine's users. They arrive within a minute or two.");
+        await LoadAsync();
+    }
+
+    private async Task AskPunchesAsync()
+    {
+        Show(await Bridge.RequestAsync(false, _from, _to), $"Asked for the punches of {_from:dd-MMM} – {_to:dd-MMM-yyyy}. They arrive within a few minutes.");
+        await LoadAsync();
+    }
+
+    private async Task NewKeyAsync()
+    {
+        _newKey = await Settings.NewApiKeyAsync();
+        _key = await Settings.GetApiKeyInfoAsync();
+        _confirmKey = false;
+    }
+
+    /// <summary>The first key is made at once; replacing one asks first.</summary>
+    private async Task KeyButtonAsync()
+    {
+        if (_key?.Exists == true)
+            _confirmKey = true;
+        else
+            await NewKeyAsync();
+    }
+
+    private void Show(string? error, string done) => (_message, _messageIsError) = error is null ? (done, false) : (error, true);
+}

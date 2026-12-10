@@ -1,0 +1,155 @@
+@page "/"
+@inject ReportService Reports
+@inject SettingsService Settings
+@inject BridgeService Bridge
+
+@* The super admin (or everyone, if allowed): today at the office. Staff: their own month and last visits. *@
+
+<PageTitle>Dashboard</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">@(_viewer?.SeesEveryone == true ? "Today at the office" : $"Hello, {_name}")</h1>
+        <p class="page-subtitle">@Settings.Today.ToString("dddd, dd MMMM yyyy")</p>
+    </div>
+    <a class="btn btn-outline-primary" href="report">Full report →</a>
+</div>
+
+@if (_error is not null)
+{
+    <div class="alert alert-danger">@_error</div>
+}
+else if (_viewer is null)
+{
+    <p class="text-muted">Loading…</p>
+}
+else if (_viewer.SeesEveryone)
+{
+    @if (_bridgeLoaded && BridgeHealth.Problem(_bridge, Settings.Now) is { } warning)
+    {
+        <div class="alert alert-warning">@warning <a href="admin/settings">Settings →</a></div>
+    }
+
+    <div class="tiles">
+        <div class="tile"><span>Visits today</span><strong>@_today.Count</strong></div>
+        <div class="tile"><span>People today</span><strong>@_today.Select(v => v.UserId).Distinct().Count()</strong></div>
+        <div class="tile"><span>Inside now</span><strong>@_today.Count(v => v.CheckOut is null)</strong><small>checked in, not out yet</small></div>
+        <div class="tile"><span>Visits, last 7 days</span><strong>@_days.TakeLast(7).Sum(d => d.Visits)</strong></div>
+    </div>
+
+    <div class="card mb-3">
+        <div class="card-body">
+            <h2 class="section-title">Visits per day (last 14 days)</h2>
+            <DayChart Days="_days" />
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-body">
+            <h2 class="section-title">Today's visits</h2>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <thead class="table-light"><tr><th>Name</th><th>In</th><th>Out</th><th class="text-end">Time inside</th></tr></thead>
+                    <tbody>
+                        @foreach (var v in _today)
+                        {
+                            <tr>
+                                <td><span class="text-muted small me-1">@v.Code</span>@v.Name</td>
+                                <td>@v.CheckIn.ToString("h:mm tt")</td>
+                                <td>@if (v.CheckOut is DateTime o) { @o.ToString("h:mm tt") } else { <span class="badge-soft good">inside</span> }</td>
+                                <td class="text-end">@ReportService.FormatDuration(v.Duration)</td>
+                            </tr>
+                        }
+                        @if (_today.Count == 0)
+                        {
+                            <tr class="empty-row"><td colspan="4">No visits yet today.</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+}
+else
+{
+    var month = ReportService.Summarize(_monthDays).FirstOrDefault();
+    <div class="tiles">
+        <div class="tile"><span>Days this month</span><strong>@(month?.Days ?? 0)</strong></div>
+        <div class="tile"><span>Visits this month</span><strong>@(month?.Visits ?? 0)</strong></div>
+        <div class="tile"><span>Time inside this month</span><strong>@ReportService.FormatDuration(month?.Total ?? TimeSpan.Zero)</strong></div>
+        <div class="tile"><span>Average a day</span><strong>@ReportService.FormatDuration(month?.AveragePerDay ?? TimeSpan.Zero)</strong></div>
+    </div>
+
+    <div class="card">
+        <div class="card-body">
+            <h2 class="section-title">Your last visits</h2>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <thead class="table-light"><tr><th>Date</th><th>Check-ins and check-outs</th><th class="text-end">Time inside</th></tr></thead>
+                    <tbody>
+                        @foreach (var d in _recentDays)
+                        {
+                            <tr>
+                                <td class="text-nowrap">@d.Day.ToString("ddd, dd-MMM")</td>
+                                <td><Sessions Day="d" /></td>
+                                <td class="text-end text-nowrap fw-semibold">@ReportService.FormatDuration(d.Total)</td>
+                            </tr>
+                        }
+                        @if (_recentDays.Count == 0)
+                        {
+                            <tr class="empty-row"><td colspan="3">No visits in the last 30 days.</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> State { get; set; } = default!;
+
+    private Viewer? _viewer;
+    private string? _name;
+    private string? _error;
+    private List<VisitRow> _today = [];
+    private List<DayCount> _days = [];
+    private List<MemberDay> _monthDays = [];
+    private List<MemberDay> _recentDays = [];
+    private BridgeState? _bridge;
+    private bool _bridgeLoaded;
+
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var user = (await State).User;
+            _viewer = Reports.ViewerFor(user);
+            _name = user.Identity?.Name;
+            var today = Settings.Today;
+            if (_viewer.SeesEveryone)
+            {
+                var visits = await Reports.GetVisitsAsync(_viewer, today.AddDays(-13), today);
+                _today = visits.Where(v => v.CheckIn.Date == today).OrderBy(v => v.CheckIn).ToList();
+                _days = ReportService.CountByDay(visits, today.AddDays(-13), today);
+                if (_viewer.IsSuperAdmin)
+                {
+                    _bridge = await Bridge.GetStateAsync();
+                    _bridgeLoaded = true;
+                }
+            }
+            else
+            {
+                _monthDays = await Reports.GetDailyReportAsync(_viewer, new DateTime(today.Year, today.Month, 1), today);
+                _recentDays = (await Reports.GetDailyReportAsync(_viewer, today.AddDays(-29), today)).OrderByDescending(d => d.Day).Take(10).ToList();
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+}

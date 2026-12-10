@@ -1,0 +1,41 @@
+@inherits LayoutComponentBase
+@inject SettingsService Settings
+
+@* Top bar that wraps on phones: office name, the pages this user may open, their name and Sign out. *@
+
+<header class="topbar">
+    <a class="brand" href="">@Settings.Current.OfficeName <span>Attendance</span></a>
+    <AuthorizeView>
+        <Authorized>
+            @if (context.User.FindFirst(AccountService.PasswordClaim)?.Value == AccountService.PasswordSet)
+            {
+                <nav class="topnav">
+                    <NavLink href="" Match="NavLinkMatch.All">Dashboard</NavLink>
+                    <NavLink href="visits">Visits</NavLink>
+                    <NavLink href="report">Report</NavLink>
+                    <AuthorizeView Roles="@Roles.SuperAdmin" Context="admin">
+                        <NavLink href="admin/users">Users</NavLink>
+                        <NavLink href="admin/settings">Settings</NavLink>
+                    </AuthorizeView>
+                </nav>
+            }
+            <div class="topuser">
+                <a href="change-password" title="Change password">@context.User.Identity?.Name</a>
+                <form method="post" action="logout">
+                    <AntiforgeryToken />
+                    <button type="submit" class="btn btn-sm btn-outline-light">Sign out</button>
+                </form>
+            </div>
+        </Authorized>
+    </AuthorizeView>
+</header>
+
+<main class="content">
+    @Body
+</main>
+
+<div id="blazor-error-ui" data-nosnippet>
+    Something went wrong.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">🗙</span>
+</div>

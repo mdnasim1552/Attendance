@@ -1,0 +1,21 @@
+@* A day's visits as pills: 9:00 AM → 1:30 PM 4h 30m. Orange = no check-out. *@
+
+<div class="visit-list">
+    @foreach (var s in Day.Sessions)
+    {
+        <span class="visit @(s.Out is null ? "open" : "")">
+            <span>@s.In.ToString("h:mm tt")</span>
+            <span class="muted">→</span>
+            <span>@(s.Out?.ToString("h:mm tt") ?? "no check-out")</span>
+            @if (s.Duration is TimeSpan length)
+            {
+                <span class="muted">@ReportService.FormatDuration(length)</span>
+            }
+        </span>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public MemberDay Day { get; set; } = default!;
+}

@@ -1,0 +1,151 @@
+@page "/admin/users"
+@attribute [Authorize(Roles = Roles.SuperAdmin)]
+@inject AccountService Accounts
+@inject SettingsService Settings
+
+@* Staff come from the attendance machine (through the bridge); here the super admin resets passwords, unlocks and blocks. *@
+
+<PageTitle>Users</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Users</h1>
+        <p class="page-subtitle">
+            Everyone enrolled on the attendance machine appears here (machine user 12 = ID M00012).
+            They sign in with their name and, the first time, their ID as the password.
+        </p>
+    </div>
+</div>
+
+@if (_message is not null)
+{
+    <div class="alert @(_messageIsError ? "alert-danger" : "alert-success") py-2">@_message</div>
+}
+
+<div class="card">
+    <div class="card-body">
+        <div class="filters mb-3">
+            <div class="field wide">
+                <label class="field-label" for="search">Search</label>
+                <input id="search" class="form-control" placeholder="Name or ID" @bind="_search" @bind:event="oninput" @bind:after="LoadAsync" />
+            </div>
+            <span class="ms-auto text-muted">
+                @_users.Count(u => u.Role == Roles.Staff) staff ·
+                @_users.Count(u => u.Role == Roles.Staff && !u.MustChangePassword) have signed in and chosen a password
+            </span>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0">
+                <thead class="table-light">
+                    <tr><th>ID</th><th>Name</th><th>Status</th><th class="text-end">Visits</th><th>Last punch</th><th>Last sign-in</th><th class="text-end">Actions</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var u in _users)
+                    {
+                        var locked = u.LockedUntil is DateTime until && until > Settings.Now;
+                        <tr>
+                            <td class="text-nowrap">
+                                @(u.Role == Roles.SuperAdmin ? "superadmin" : u.Login)
+                                @if (u.Pin is { } pin)
+                                {
+                                    <div class="small text-muted">machine no. @pin</div>
+                                }
+                            </td>
+                            <td>@u.Name</td>
+                            <td>
+                                <div class="d-flex flex-wrap gap-1">
+                                    @if (u.Role == Roles.SuperAdmin)
+                                    {
+                                        <span class="badge-soft good">super admin</span>
+                                    }
+                                    @if (u.IsBlocked)
+                                    {
+                                        <span class="badge-soft bad">blocked</span>
+                                    }
+                                    @if (locked)
+                                    {
+                                        <span class="badge-soft warn">locked until @u.LockedUntil!.Value.ToString("h:mm tt")</span>
+                                    }
+                                    @if (u.MustChangePassword)
+                                    {
+                                        <span class="badge-soft" title="Has not chosen a password yet: signs in with their ID">first password</span>
+                                    }
+                                    @if (u.Name.StartsWith("User M", StringComparison.Ordinal))
+                                    {
+                                        <span class="badge-soft warn" title="Punched before the machine's user list arrived: on Settings, ask the machine for its users">no name yet</span>
+                                    }
+                                </div>
+                            </td>
+                            <td class="text-end">@u.Visits</td>
+                            <td class="text-nowrap">@(u.LastPunch?.ToString("dd-MMM h:mm tt") ?? "—")</td>
+                            <td class="text-nowrap">@(u.LastLoginAt?.ToString("dd-MMM h:mm tt") ?? "never")</td>
+                            <td class="text-end text-nowrap">
+                                @if (u.Role == Roles.Staff)
+                                {
+                                    @if (locked)
+                                    {
+                                        <button class="btn btn-sm btn-outline-secondary" @onclick="() => UnlockAsync(u)">Unlock</button>
+                                    }
+                                    @if (_confirmReset == u.Id)
+                                    {
+                                        <button class="btn btn-sm btn-danger" @onclick="() => ResetAsync(u)">Yes, reset</button>
+                                        <button class="btn btn-sm btn-link" @onclick="() => _confirmReset = null">Cancel</button>
+                                    }
+                                    else
+                                    {
+                                        <button class="btn btn-sm btn-outline-secondary" title="Password back to their ID; they choose a new one at sign-in" @onclick="() => _confirmReset = u.Id">Reset password</button>
+                                    }
+                                    <button class="btn btn-sm @(u.IsBlocked ? "btn-outline-success" : "btn-outline-danger")" @onclick="() => BlockAsync(u)">
+                                        @(u.IsBlocked ? "Unblock" : "Block")
+                                    </button>
+                                }
+                                else
+                                {
+                                    <a class="btn btn-sm btn-outline-secondary" href="change-password">Change password</a>
+                                }
+                            </td>
+                        </tr>
+                    }
+                    @if (_users.Count == 0)
+                    {
+                        <tr class="empty-row"><td colspan="7">@(_loaded ? "No users found. Staff appear here once the bridge sends the machine's users." : "Loading…")</td></tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+@code {
+    private List<UserRow> _users = [];
+    private string? _search;
+    private bool _loaded;
+    private int? _confirmReset;
+    private string? _message;
+    private bool _messageIsError;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _users = await Accounts.GetUsersAsync(_search);
+        _loaded = true;
+    }
+
+    private Task UnlockAsync(UserRow u) =>
+        RunAsync(async () => { await Accounts.UnlockAsync(u.Id); return null; }, $"{u.Name} is unlocked.");
+
+    private Task ResetAsync(UserRow u) =>
+        RunAsync(() => Accounts.ResetPasswordAsync(u.Id), $"{u.Name}'s password is now their ID {u.Login}. They will choose a new one at sign-in.");
+
+    private Task BlockAsync(UserRow u) =>
+        RunAsync(() => Accounts.SetBlockedAsync(u.Id, !u.IsBlocked), u.IsBlocked ? $"{u.Name} can sign in again." : $"{u.Name} is blocked and signed out.");
+
+    private async Task RunAsync(Func<Task<string?>> action, string done)
+    {
+        var error = await action();
+        _confirmReset = null;
+        (_message, _messageIsError) = error is null ? (done, false) : (error, true);
+        await LoadAsync();
+    }
+}

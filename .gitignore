@@ -1,0 +1,9 @@
+bin/
+obj/
+.vs/
+*.user
+# The database, sign-in keys and the super admin's first password: never commit.
+**/App_Data/
+
+# This PC's own settings (keys, passwords): never commit.
+appsettings.Local.json
