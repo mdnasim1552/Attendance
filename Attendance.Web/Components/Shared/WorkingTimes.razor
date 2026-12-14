@@ -1,0 +1,334 @@
+@inject ScheduleService Schedule
+@inject AccountService Accounts
+@inject SettingsService Settings
+
+@* Settings, Working times tab: the working times people can have, the rules, and by ticking people: giving them a usual
+   time (from a date on) or a half day, or leaving them out of the Late / early report. *@
+
+@if (_message is not null)
+{
+    <div class="alert @(_messageIsError ? "alert-danger" : "alert-success") py-2">@_message</div>
+}
+
+<div class="row g-3">
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-body">
+                <h2 class="section-title">The times people can have</h2>
+                <div class="section-sub">Full days are usual working times. Half days are the shorter hours of a half-day leave.</div>
+                <table class="table align-middle mb-3">
+                    <tbody>
+                        @foreach (var time in Schedule.Current.Times)
+                        {
+                            var first = !time.HalfDay && time == Schedule.Current.FullDays.First();
+                            <tr>
+                                <td class="text-nowrap fw-semibold">@time.Text</td>
+                                <td>
+                                    <span class="badge-soft @(time.HalfDay ? "info" : "good")">@(time.HalfDay ? "Half day" : "Full day")</span>
+                                    @if (first)
+                                    {
+                                        <span class="text-muted small ms-1" title="People have this time until another one is chosen for them">for new people</span>
+                                    }
+                                </td>
+                                <td class="text-end"><button class="btn btn-sm btn-outline-danger" @onclick="() => RemoveTimeAsync(time)">Remove</button></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <div class="field-label mb-1">Add a time</div>
+                <div class="filters">
+                    <div class="field time">
+                        <label class="field-label" for="wt-start">From</label>
+                        <input id="wt-start" type="time" class="form-control" @bind="_newStart" />
+                    </div>
+                    <div class="field time">
+                        <label class="field-label" for="wt-end">To</label>
+                        <input id="wt-end" type="time" class="form-control" @bind="_newEnd" />
+                    </div>
+                    <div class="field time">
+                        <label class="field-label" for="wt-kind">Kind</label>
+                        <select id="wt-kind" class="form-select" @bind="_newKind">
+                            <option value="@Full">Full day</option>
+                            <option value="@Half">Half day</option>
+                        </select>
+                    </div>
+                    <button class="btn btn-outline-primary" @onclick="AddTimeAsync">Add</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-body">
+                <h2 class="section-title">Rules</h2>
+                <div class="section-sub">
+                    The <a href="late-early">Late / early</a> report compares each person's first check-in and last check-out with their working time.
+                </div>
+                <div class="setting narrow">
+                    <div>
+                        <label class="setting-name" for="wt-grace">Minutes allowed</label>
+                        <div class="setting-help">Coming this many minutes after the start, or leaving this many before the end, still counts as on time. 0 = exact.</div>
+                    </div>
+                    <input id="wt-grace" type="number" min="0" max="@ScheduleService.MaxGraceMinutes" class="form-control" style="width: 6rem" @bind="_grace" />
+                </div>
+                <div class="setting narrow">
+                    <div>
+                        <label class="setting-name" for="wt-own">Staff can choose their own working time and half days</label>
+                        <div class="setting-help">They do it on "My working time" after signing in. Off: only you set them here.</div>
+                    </div>
+                    <div class="form-check form-switch m-0">
+                        <input id="wt-own" type="checkbox" role="switch" class="form-check-input" @bind="_staffSetOwn" />
+                    </div>
+                </div>
+                <div class="setting-actions">
+                    <button class="btn btn-primary" @onclick="SaveRulesAsync">Save</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-body">
+        <h2 class="section-title">Give people a working time</h2>
+        <div class="section-sub">Choose what to set, tick the people, then press the button below the list.</div>
+
+        <div class="tabs mb-3" role="tablist" aria-label="What to set">
+            @foreach (var (key, text) in Modes)
+            {
+                <button type="button" role="tab" class="tab @(_mode == key ? "active" : "")" aria-selected="@(_mode == key ? "true" : "false")"
+                        @onclick="() => SetModeAsync(key)">@text</button>
+            }
+        </div>
+
+        <div class="filters mb-2">
+            @if (_mode == Full)
+            {
+                <div class="field">
+                    <label class="field-label" for="wt-time">Usual time</label>
+                    <select id="wt-time" class="form-select" @bind="_timeKey">
+                        @foreach (var time in Schedule.Current.FullDays)
+                        {
+                            <option value="@time.Key">@time.Text</option>
+                        }
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="field-label" for="wt-from">Starting from</label>
+                    <input id="wt-from" type="date" class="form-control" @bind="_from" />
+                </div>
+            }
+            else if (_halfMode)
+            {
+                <div class="field">
+                    <label class="field-label" for="wt-day">Date</label>
+                    <input id="wt-day" type="date" class="form-control" @bind="_day" @bind:after="LoadHalfDaysAsync" />
+                </div>
+                <div class="field">
+                    <label class="field-label" for="wt-time">Hours that day</label>
+                    <select id="wt-time" class="form-select" @bind="_timeKey">
+                        @foreach (var time in Schedule.Current.HalfDays)
+                        {
+                            <option value="@time.Key">@time.Text</option>
+                        }
+                    </select>
+                </div>
+            }
+            <div class="field wide">
+                <label class="field-label" for="wt-search">Search</label>
+                <input id="wt-search" class="form-control" placeholder="Name or ID" @bind="_search" @bind:event="oninput" />
+            </div>
+        </div>
+        <div class="form-text mb-2">
+            @(_mode == Full ? "The new time counts from that date on. Earlier days keep the time the person had then."
+                : _mode == Half ? "On that date the person works the shorter hours instead of their usual ones."
+                : "People left out (for example managers or guards) never appear in the Late / early report. Their attendance is still recorded.")
+        </div>
+
+        <div class="choice-list tall">
+            @foreach (var s in Shown)
+            {
+                <label class="choice-person" @key="s.Id">
+                    <input class="form-check-input" type="checkbox" checked="@_ticked.Contains(s.Id)" @onchange="e => Tick(s.Id, e.Value is true)" />
+                    <PersonCell Name="@s.Name" Code="@s.Login" />
+                    <span class="ms-auto text-end text-nowrap">
+                        @if (Schedule.IsExempt(s.Id))
+                        {
+                            <span class="badge-soft warn me-1">Not in Late / early</span>
+                        }
+                        @if (_mode == Off)
+                        {
+                            @if (!Schedule.IsExempt(s.Id))
+                            {
+                                <span class="text-muted">In the report</span>
+                            }
+                        }
+                        else if (_halfMode && _halfDays.GetValueOrDefault(s.Id) is { } half)
+                        {
+                            <span class="badge-soft info">Half day @half.Text</span>
+                        }
+                        else
+                        {
+                            <span class="@(Schedule.UsualChanges(s.Id).Count > 0 ? "" : "text-muted")">@Schedule.UsualFor(s.Id, Settings.Today).Text</span>
+                            @if (Schedule.UsualChanges(s.Id).FirstOrDefault(c => c.From > Settings.Today) is { } next)
+                            {
+                                <div class="person-sub">@next.Time.Text from @next.From.ToString("dd-MMM-yyyy")</div>
+                            }
+                        }
+                    </span>
+                </label>
+            }
+            @if (Shown.Count == 0)
+            {
+                <div class="text-muted text-center py-3">@(_staff.Count == 0 ? "No staff yet: they appear once the bridge sends the machine's users." : "Nobody found.")</div>
+            }
+        </div>
+        <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+            <button class="btn btn-sm btn-outline-secondary" @onclick="() => _ticked.UnionWith(Shown.Select(s => s.Id))">Tick all shown</button>
+            <button class="btn btn-sm btn-outline-secondary" @onclick="() => _ticked.Clear()">Clear</button>
+            <span class="text-muted">@_ticked.Count ticked</span>
+            <span class="ms-auto d-flex flex-wrap gap-2">
+                @if (_mode == Off)
+                {
+                    <button class="btn btn-outline-secondary" disabled="@(_ticked.Count == 0)" @onclick="() => ApplyExemptAsync(false)">Put back in the report</button>
+                    <button class="btn btn-primary" disabled="@(_ticked.Count == 0)" @onclick="() => ApplyExemptAsync(true)">Leave out of Late / early</button>
+                }
+                else
+                {
+                    @if (_halfMode)
+                    {
+                        <button class="btn btn-outline-danger" disabled="@(_ticked.Count == 0)" @onclick="() => ApplyAsync(remove: true)">Remove half day</button>
+                    }
+                    <button class="btn btn-primary" disabled="@(_ticked.Count == 0)" @onclick="() => ApplyAsync(remove: false)">
+                        @(_halfMode ? $"Set half day on {_day:dd-MMM}" : $"Set usual time from {_from:dd-MMM}")
+                    </button>
+                }
+            </span>
+        </div>
+    </div>
+</div>
+
+@code {
+    // The two kinds of working time, as the lists' values (a list bound to true / false does not show its choice);
+    // Off = the third thing to set for ticked people: in or out of the Late / early report.
+    private const string Full = "full", Half = "half", Off = "off";
+
+    private static readonly (string Key, string Text)[] Modes =
+        [(Full, "Usual working time"), (Half, "Half day on a date"), (Off, "In or out of Late / early")];
+
+    private bool _halfMode => _mode == Half;
+
+    private string? _message;
+    private bool _messageIsError;
+
+    // The list and the rules.
+    private TimeOnly _newStart = new(8, 0);
+    private TimeOnly _newEnd = new(16, 0);
+    private string _newKind = Full;
+    private int _grace;
+    private bool _staffSetOwn;
+
+    // Giving people a time.
+    private List<UserRow> _staff = [];
+    private readonly HashSet<int> _ticked = [];
+    private Dictionary<int, WorkTime> _halfDays = [];
+    private string _mode = Full;
+    private DateTime _day;
+    private DateTime _from;
+    private string? _timeKey;
+    private string? _search;
+
+    private List<UserRow> Shown => _staff
+        .Where(s => string.IsNullOrWhiteSpace(_search)
+            || s.Name.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+            || s.Login.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        (_grace, _staffSetOwn) = (Schedule.Current.GraceMinutes, Schedule.Current.StaffSetOwn);
+        _day = _from = Settings.Today;
+        _staff = (await Accounts.GetUsersAsync(null)).Where(u => u.Role == Roles.Staff && !u.IsBlocked).ToList();
+        PickTime();
+    }
+
+    /// <summary>Keeps the chosen time one of the list shown (usual times or half days).</summary>
+    private void PickTime()
+    {
+        var times = (_halfMode ? Schedule.Current.HalfDays : Schedule.Current.FullDays).ToList();
+        if (!times.Any(t => t.Key == _timeKey))
+            _timeKey = times.FirstOrDefault()?.Key;
+    }
+
+    private async Task SetModeAsync(string mode)
+    {
+        _mode = mode;
+        _ticked.Clear();
+        PickTime();
+        if (_halfMode)
+            await LoadHalfDaysAsync();
+    }
+
+    private async Task LoadHalfDaysAsync() =>
+        _halfDays = (await Schedule.GetHalfDaysAsync(_day, _day)).ToDictionary(h => h.UserId, h => h.Time);
+
+    private void Tick(int id, bool ticked)
+    {
+        if (ticked)
+            _ticked.Add(id);
+        else
+            _ticked.Remove(id);
+    }
+
+    private Task AddTimeAsync() =>
+        SaveListAsync([.. Schedule.Current.Times, new WorkTime(_newStart, _newEnd, _newKind == Half)], $"Added {new WorkTime(_newStart, _newEnd).Text}.");
+
+    private Task RemoveTimeAsync(WorkTime time) =>
+        SaveListAsync(Schedule.Current.Times.Where(t => t != time).ToList(), $"Removed {time.Text}. People who have it keep it until you give them another.");
+
+    private async Task SaveListAsync(IReadOnlyList<WorkTime> times, string done)
+    {
+        Show(await Schedule.SaveSettingsAsync(Schedule.Current with { Times = times }), done);
+        PickTime();
+    }
+
+    private async Task SaveRulesAsync() =>
+        Show(await Schedule.SaveSettingsAsync(Schedule.Current with { GraceMinutes = _grace, StaffSetOwn = _staffSetOwn }), "Saved.");
+
+    private async Task ApplyAsync(bool remove)
+    {
+        var people = _ticked.ToList();
+        var who = people.Count == 1 ? _staff.FirstOrDefault(s => s.Id == people[0])?.Name ?? "1 person" : $"{people.Count} people";
+        var time = Schedule.Current.Times.FirstOrDefault(t => t.Key == _timeKey && t.HalfDay == _halfMode)?.Text;
+        string? error;
+        string done;
+        if (_halfMode)
+        {
+            error = await Schedule.SetHalfDayAsync(people, _day, remove ? null : _timeKey);
+            done = remove ? $"{who}: no half day on {_day:dd-MMM-yyyy}." : $"{who}: half day {time} on {_day:dd-MMM-yyyy}.";
+            await LoadHalfDaysAsync();
+        }
+        else
+        {
+            error = await Schedule.SetUsualAsync(people, _timeKey, _from);
+            done = $"{who}: usual working time {time} from {_from:dd-MMM-yyyy}. Earlier days keep the time they had.";
+        }
+        Show(error, done);
+        if (error is null)
+            _ticked.Clear();
+    }
+
+    private async Task ApplyExemptAsync(bool exempt)
+    {
+        var people = _ticked.ToList();
+        var who = people.Count == 1 ? _staff.FirstOrDefault(s => s.Id == people[0])?.Name ?? "1 person" : $"{people.Count} people";
+        var error = await Schedule.SetExemptAsync(people, exempt);
+        Show(error, exempt ? $"{who}: left out of the Late / early report." : $"{who}: back in the Late / early report.");
+        if (error is null)
+            _ticked.Clear();
+    }
+
+    private void Show(string? error, string done) =>
+        (_message, _messageIsError) = error is null ? (done, false) : (error, true);
+}

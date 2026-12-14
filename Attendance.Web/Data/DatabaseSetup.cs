@@ -51,6 +51,8 @@ public static class DatabaseSetup
             await db.Database.EnsureCreatedAsync();
 
         await settings.LoadAsync();
+        await services.GetRequiredService<AccessService>().LoadAsync();
+        await services.GetRequiredService<ScheduleService>().LoadAsync();
         if (await db.Users.AnyAsync(u => u.Role == Roles.SuperAdmin))
             return;
 

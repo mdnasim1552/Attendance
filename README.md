@@ -22,7 +22,7 @@ Everyone can sign in to a website from anywhere to see their attendance and repo
 | | Super admin | Staff |
 |---|---|---|
 | Sign in | user name `superadmin` | their **name** (as on the machine) or their **ID** |
-| First password | written to `App_Data\FIRST-LOGIN.txt` on the website's first start | their ID, e.g. `M00012` |
+| First password | `SuperAdmin:Password` from the settings if set (e.g. in `appsettings.Local.json`); otherwise a random one written to `App_Data\FIRST-LOGIN.txt` on the website's first start | their ID, e.g. `M00012` |
 | Dashboard, Visits, Report, Excel | everyone | only themselves (or everyone, if allowed in Settings) |
 | Users page (reset password, block, unlock) | ✔ | |
 | Settings (office name, time zone, bridge key, ask the machine) | ✔ | |

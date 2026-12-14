@@ -2,17 +2,20 @@
 @attribute [Authorize(Roles = Roles.SuperAdmin)]
 @inject AccountService Accounts
 @inject SettingsService Settings
+@inject AccessService Access
 
-@* Staff come from the attendance machine (through the bridge); here the super admin resets passwords, unlocks and blocks. *@
+@* Staff come from the attendance machine (through the bridge); here the super admin resets passwords, unlocks and blocks,
+   and chooses whose attendance each person may see. *@
 
-<PageTitle>Users</PageTitle>
+<PageTitle>People</PageTitle>
 
 <div class="page-header">
     <div>
-        <h1 class="page-title">Users</h1>
+        <h1 class="page-title">People</h1>
         <p class="page-subtitle">
             Everyone enrolled on the attendance machine appears here (machine user 12 = ID M00012).
             They sign in with their name and, the first time, their ID as the password.
+            Each person sees their own attendance; with <strong>Access</strong> you choose who may also see other people's.
         </p>
     </div>
 </div>
@@ -20,6 +23,14 @@
 @if (_message is not null)
 {
     <div class="alert @(_messageIsError ? "alert-danger" : "alert-success") py-2">@_message</div>
+}
+
+@if (Settings.Current.MembersSeeEveryone)
+{
+    <div class="alert alert-info py-2">
+        "Staff can see everyone's attendance" is switched on in <a href="admin/settings">Settings</a>, so every person sees everyone
+        and the choices under Access have no effect until it is switched off.
+    </div>
 }
 
 <div class="card">
@@ -35,23 +46,17 @@
             </span>
         </div>
         <div class="table-responsive">
-            <table class="table table-sm table-hover align-middle mb-0">
-                <thead class="table-light">
-                    <tr><th>ID</th><th>Name</th><th>Status</th><th class="text-end">Visits</th><th>Last punch</th><th>Last sign-in</th><th class="text-end">Actions</th></tr>
+            <table class="table table-hover align-middle mb-0">
+                <thead>
+                    <tr><th>Person</th><th>Machine no.</th><th>Status</th><th>Can see</th><th class="text-end">Visits</th><th>Last punch</th><th>Last sign-in</th><th class="text-end">Actions</th></tr>
                 </thead>
                 <tbody>
                     @foreach (var u in _users)
                     {
                         var locked = u.LockedUntil is DateTime until && until > Settings.Now;
                         <tr>
-                            <td class="text-nowrap">
-                                @(u.Role == Roles.SuperAdmin ? "superadmin" : u.Login)
-                                @if (u.Pin is { } pin)
-                                {
-                                    <div class="small text-muted">machine no. @pin</div>
-                                }
-                            </td>
-                            <td>@u.Name</td>
+                            <td><PersonCell Name="@u.Name" Code="@(u.Role == Roles.SuperAdmin ? "superadmin" : u.Login)" /></td>
+                            <td class="text-muted">@(u.Pin ?? "—")</td>
                             <td>
                                 <div class="d-flex flex-wrap gap-1">
                                     @if (u.Role == Roles.SuperAdmin)
@@ -76,6 +81,20 @@
                                     }
                                 </div>
                             </td>
+                            <td class="text-nowrap">
+                                @if (u.Role == Roles.SuperAdmin || Access.For(u.Id).Everyone)
+                                {
+                                    <span class="badge-soft info">Everyone</span>
+                                }
+                                else if (Access.For(u.Id).People.Count is > 0 and var count)
+                                {
+                                    <span class="badge-soft info" title="Their own attendance and @count other @(count == 1 ? "person's" : "people's")">Own + @count @(count == 1 ? "person" : "people")</span>
+                                }
+                                else
+                                {
+                                    <span class="text-muted">Own only</span>
+                                }
+                            </td>
                             <td class="text-end">@u.Visits</td>
                             <td class="text-nowrap">@(u.LastPunch?.ToString("dd-MMM h:mm tt") ?? "—")</td>
                             <td class="text-nowrap">@(u.LastLoginAt?.ToString("dd-MMM h:mm tt") ?? "never")</td>
@@ -95,6 +114,7 @@
                                     {
                                         <button class="btn btn-sm btn-outline-secondary" title="Password back to their ID; they choose a new one at sign-in" @onclick="() => _confirmReset = u.Id">Reset password</button>
                                     }
+                                    <button class="btn btn-sm btn-outline-secondary" title="Choose whose attendance @u.Name may see" @onclick="() => OpenAccessAsync(u)">Access</button>
                                     <button class="btn btn-sm @(u.IsBlocked ? "btn-outline-success" : "btn-outline-danger")" @onclick="() => BlockAsync(u)">
                                         @(u.IsBlocked ? "Unblock" : "Block")
                                     </button>
@@ -108,7 +128,7 @@
                     }
                     @if (_users.Count == 0)
                     {
-                        <tr class="empty-row"><td colspan="7">@(_loaded ? "No users found. Staff appear here once the bridge sends the machine's users." : "Loading…")</td></tr>
+                        <tr class="empty-row"><td colspan="8">@(_loaded ? "No users found. Staff appear here once the bridge sends the machine's users." : "Loading…")</td></tr>
                     }
                 </tbody>
             </table>
@@ -116,8 +136,80 @@
     </div>
 </div>
 
+@if (_accessFor is { } person)
+{
+    var shown = _accessStaff
+        .Where(s => string.IsNullOrWhiteSpace(_accessSearch)
+            || s.Name.Contains(_accessSearch.Trim(), StringComparison.OrdinalIgnoreCase)
+            || s.Login.Contains(_accessSearch.Trim(), StringComparison.OrdinalIgnoreCase))
+        .ToList();
+    <div class="dialog-backdrop" @onclick="CloseAccess">
+        <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="access-title" @onclick:stopPropagation="true">
+            <div class="d-flex align-items-center gap-3 mb-3">
+                <Avatar Name="@person.Name" Large />
+                <div>
+                    <h2 class="section-title mb-0" id="access-title">Whose attendance may @person.Name see?</h2>
+                    <div class="person-sub">@person.Login · always sees their own</div>
+                </div>
+            </div>
+
+            <label class="choice @(_accessMode == OwnOnly ? "selected" : "")">
+                <input class="form-check-input" type="radio" name="access-mode" checked="@(_accessMode == OwnOnly)" @onchange="() => _accessMode = OwnOnly" />
+                <span><strong>Only their own</strong><small>The normal setting for staff.</small></span>
+            </label>
+            <label class="choice @(_accessMode == Chosen ? "selected" : "")">
+                <input class="form-check-input" type="radio" name="access-mode" checked="@(_accessMode == Chosen)" @onchange="() => _accessMode = Chosen" />
+                <span><strong>Their own and the people I choose</strong><small>For a team lead: tick the people below.</small></span>
+            </label>
+            <label class="choice @(_accessMode == Everyone ? "selected" : "")">
+                <input class="form-check-input" type="radio" name="access-mode" checked="@(_accessMode == Everyone)" @onchange="() => _accessMode = Everyone" />
+                <span><strong>Everyone</strong><small>Sees all attendance, also of people added later. Cannot change settings or people.</small></span>
+            </label>
+
+            @if (_accessMode == Chosen)
+            {
+                <div class="d-flex align-items-center gap-2 mt-3 mb-2">
+                    <input class="form-control" placeholder="Search name or ID" @bind="_accessSearch" @bind:event="oninput" />
+                    <span class="text-muted text-nowrap">@_accessPeople.Count chosen</span>
+                </div>
+                <div class="choice-list">
+                    @foreach (var s in shown)
+                    {
+                        <label class="choice-person" @key="s.Id">
+                            <input class="form-check-input" type="checkbox" checked="@_accessPeople.Contains(s.Id)" @onchange="e => Tick(s.Id, e.Value is true)" />
+                            <PersonCell Name="@s.Name" Code="@s.Login" />
+                        </label>
+                    }
+                    @if (shown.Count == 0)
+                    {
+                        <div class="text-muted text-center py-3">Nobody found.</div>
+                    }
+                </div>
+                <div class="d-flex gap-2 mt-2">
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => _accessPeople.UnionWith(shown.Select(s => s.Id))">Tick all shown</button>
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="() => _accessPeople.Clear()">Clear</button>
+                </div>
+            }
+
+            <div class="d-flex justify-content-end gap-2 mt-4">
+                <button class="btn btn-outline-secondary" @onclick="CloseAccess">Cancel</button>
+                <button class="btn btn-primary" @onclick="SaveAccessAsync">Save</button>
+            </div>
+        </div>
+    </div>
+}
+
 @code {
+    private const string OwnOnly = "own", Chosen = "chosen", Everyone = "everyone";
+
     private List<UserRow> _users = [];
+
+    // The Access dialog: who it is for, the choice, and the staff that can be ticked.
+    private UserRow? _accessFor;
+    private string _accessMode = OwnOnly;
+    private HashSet<int> _accessPeople = [];
+    private List<UserRow> _accessStaff = [];
+    private string? _accessSearch;
     private string? _search;
     private bool _loaded;
     private int? _confirmReset;
@@ -140,6 +232,39 @@
 
     private Task BlockAsync(UserRow u) =>
         RunAsync(() => Accounts.SetBlockedAsync(u.Id, !u.IsBlocked), u.IsBlocked ? $"{u.Name} can sign in again." : $"{u.Name} is blocked and signed out.");
+
+    private async Task OpenAccessAsync(UserRow u)
+    {
+        var rule = Access.For(u.Id);
+        _accessMode = rule.Everyone ? Everyone : rule.People.Count > 0 ? Chosen : OwnOnly;
+        _accessPeople = [.. rule.People];
+        _accessStaff = (await Accounts.GetUsersAsync(null)).Where(s => s.Role == Roles.Staff && s.Id != u.Id).ToList();
+        _accessSearch = null;
+        _confirmReset = null;
+        _accessFor = u;
+    }
+
+    private void Tick(int id, bool ticked)
+    {
+        if (ticked)
+            _accessPeople.Add(id);
+        else
+            _accessPeople.Remove(id);
+    }
+
+    private void CloseAccess() => _accessFor = null;
+
+    private async Task SaveAccessAsync()
+    {
+        if (_accessFor is not { } u)
+            return;
+        var people = _accessMode == Chosen ? _accessPeople.ToList() : [];
+        var sees = _accessMode == Everyone ? "everyone's attendance"
+            : people.Count == 0 ? "only their own attendance"
+            : $"their own attendance and that of {people.Count} other {(people.Count == 1 ? "person" : "people")}";
+        _accessFor = null;
+        await RunAsync(() => Access.SaveAsync(u.Id, _accessMode == Everyone, people), $"{u.Name} now sees {sees}.");
+    }
 
     private async Task RunAsync(Func<Task<string?>> action, string done)
     {

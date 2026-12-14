@@ -5,7 +5,7 @@ public static class Roles
     /// <summary>Controls everything: settings, the bridge key, users, and sees everyone's attendance.</summary>
     public const string SuperAdmin = "SuperAdmin";
 
-    /// <summary>A staff member: sees reports (their own, or everyone's if Settings allows it).</summary>
+    /// <summary>A staff member: sees their own attendance, plus whoever the super admin lets them see.</summary>
     public const string Staff = "Staff";
 }
 

@@ -1,0 +1,307 @@
+@page "/late-early"
+@inject ReportService Reports
+@inject ScheduleService Schedule
+@inject SettingsService Settings
+
+@* Each attended day against the working time the person had that day: who came late and who left early, and by how much.
+   People left out of the report (Settings) are not shown. *@
+
+<PageTitle>Late / early</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Late / early</h1>
+        <p class="page-subtitle">
+            First check-in and last check-out against each person's working time@(Schedule.Current.GraceMinutes > 0 ? $" ({Schedule.Current.GraceMinutes} minutes allowed)" : "").
+        </p>
+    </div>
+    <AuthorizeView Roles="@Roles.SuperAdmin">
+        <a class="btn btn-outline-secondary" href="admin/settings?tab=times"><Icon Name="settings" Size="16" />Working times</a>
+    </AuthorizeView>
+    <AuthorizeView Roles="@Roles.Staff">
+        <a class="btn btn-outline-secondary" href="my-time"><Icon Name="calendar" Size="16" />My working time</a>
+    </AuthorizeView>
+</div>
+
+<div class="card mb-3">
+    <div class="card-body filters">
+        @if (_viewer?.SeesOthers == true)
+        {
+            <div class="field wide">
+                <label class="field-label" for="member">Person</label>
+                <select id="member" class="form-select" @bind="_memberId" @bind:after="LoadAsync">
+                    <option value="">@(_viewer?.SeesEveryone == true ? "Everyone" : "Everyone I may see")</option>
+                    @foreach (var m in _members)
+                    {
+                        <option value="@m.UserId">@m.Code · @m.Name</option>
+                    }
+                </select>
+            </div>
+        }
+        <div class="field">
+            <label class="field-label" for="from">From</label>
+            <input id="from" type="date" class="form-control" @bind="_from" />
+        </div>
+        <div class="field">
+            <label class="field-label" for="to">To</label>
+            <input id="to" type="date" class="form-control" @bind="_to" />
+        </div>
+        <div class="field">
+            <label class="field-label" for="show">Days</label>
+            <select id="show" class="form-select" @bind="_only" @bind:after="() => _tab = ByDay">
+                <option value="@All">All days</option>
+                <option value="@Problems">Late or left early</option>
+                <option value="@LateOnly">Late entry</option>
+                <option value="@EarlyOnly">Left early</option>
+            </select>
+        </div>
+        <button class="btn btn-primary" disabled="@_busy" @onclick="LoadAsync">Show</button>
+        <div class="btn-group">
+            <button class="btn btn-outline-secondary" @onclick="() => SetAsync(0)">Today</button>
+            <button class="btn btn-outline-secondary" @onclick="() => SetAsync(6)">7 days</button>
+            <button class="btn btn-outline-secondary" @onclick="ThisMonthAsync">This month</button>
+        </div>
+    </div>
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger mx-3">@_error</div>
+    }
+</div>
+
+@if (_loaded && _days.Count == 0 && _error is null)
+{
+    <div class="card">
+        <div class="card-body text-muted">
+            @(Showing is int one && Schedule.IsExempt(one)
+                ? (one == _viewer?.UserId ? "You are not included in the Late / early report." : "This person is not included in the Late / early report.")
+                : "No attendance in this period.")
+        </div>
+    </div>
+}
+else if (_days.Count > 0)
+{
+    var late = _days.Where(d => d.IsLate).ToList();
+    var early = _days.Where(d => d.LeftEarly).ToList();
+    <div class="tiles">
+        <StatCard Icon="calendar" Label="Days attended" Value="@_days.Count.ToString()" Note="person-days in the period" />
+        <StatCard Icon="login" Label="Late entries" Value="@late.Count.ToString()"
+                  Note="@($"{ReportService.FormatDuration(late.Aggregate(TimeSpan.Zero, (s, d) => s + d.Late))} late in total")" Accent />
+        <StatCard Icon="logout" Label="Left early" Value="@early.Count.ToString()"
+                  Note="@($"{ReportService.FormatDuration(early.Aggregate(TimeSpan.Zero, (s, d) => s + d.Early!.Value))} early in total")" />
+        <StatCard Icon="clock" Label="On time" Value="@_days.Count(d => d.OnTime).ToString()" Note="came and left on time" />
+    </div>
+
+    var shown = Filtered;
+    <div class="card">
+        <div class="card-body">
+            @if (Showing is null)
+            {
+                <div class="tabs mb-3" role="tablist" aria-label="Report">
+                    <button type="button" role="tab" class="tab @(_tab == ByPerson ? "active" : "")" aria-selected="@(_tab == ByPerson ? "true" : "false")"
+                            @onclick="() => _tab = ByPerson">By person <span class="tab-count">@_summary.Count</span></button>
+                    <button type="button" role="tab" class="tab @(_tab == ByDay ? "active" : "")" aria-selected="@(_tab == ByDay ? "true" : "false")"
+                            @onclick="() => _tab = ByDay">Day by day <span class="tab-count">@shown.Count</span></button>
+                </div>
+            }
+            else
+            {
+                <h2 class="section-title">Day by day: @_days[0].Day.Name (@_days[0].Day.Code)</h2>
+            }
+
+            @if (Showing is null && _tab == ByPerson)
+            {
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>Person</th><th>Usual time now</th><th class="text-end">Days</th><th class="text-end">Late entries</th><th class="text-end">Late in total</th>
+                                <th class="text-end">Left early</th><th class="text-end">Early in total</th><th class="text-end">On time</th><th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var s in _summary)
+                            {
+                                <tr>
+                                    <td><PersonCell Name="@s.Name" Code="@s.Code" /></td>
+                                    <td class="text-nowrap text-muted">@Schedule.UsualFor(s.UserId, Settings.Today).Text</td>
+                                    <td class="text-end">@s.Days</td>
+                                    <td class="text-end">@if (s.LateDays > 0) { <span class="badge-soft warn">@s.LateDays</span> } else { <span class="text-muted">0</span> }</td>
+                                    <td class="text-end text-nowrap">@(s.LateDays > 0 ? ReportService.FormatDuration(s.LateTotal) : "—")</td>
+                                    <td class="text-end">@if (s.EarlyDays > 0) { <span class="badge-soft warn">@s.EarlyDays</span> } else { <span class="text-muted">0</span> }</td>
+                                    <td class="text-end text-nowrap">@(s.EarlyDays > 0 ? ReportService.FormatDuration(s.EarlyTotal) : "—")</td>
+                                    <td class="text-end">@s.OnTimeDays</td>
+                                    <td class="text-end"><button class="btn btn-sm btn-outline-secondary" @onclick="() => ShowMemberAsync(s.UserId)">Details</button></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            else
+            {
+                <div class="section-sub">@shown.Count of @_days.Count days</div>
+                <div class="table-responsive" style="max-height: 640px">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead class="sticky-top">
+                            <tr>
+                                @if (Showing is null)
+                                {
+                                    <th>Person</th>
+                                }
+                                <th>Date</th><th>Working time</th><th>First in</th><th>Late by</th><th>Last out</th><th>Left early by</th><th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var d in shown)
+                            {
+                                <tr>
+                                    @if (Showing is null)
+                                    {
+                                        <td><PersonCell Name="@d.Day.Name" Code="@d.Day.Code" /></td>
+                                    }
+                                    <td class="text-nowrap">@d.Day.Day.ToString("ddd, dd-MMM-yyyy")</td>
+                                    <td class="text-nowrap">
+                                        @d.Time.Text
+                                        @if (d.Time.HalfDay)
+                                        {
+                                            <span class="badge-soft info ms-1">Half day</span>
+                                        }
+                                    </td>
+                                    <td class="text-nowrap">@d.Day.FirstIn.ToString("h:mm tt")</td>
+                                    <td class="text-nowrap fw-semibold">@(d.IsLate ? ReportService.FormatDuration(d.Late) : "—")</td>
+                                    <td class="text-nowrap">@(d.Day.Open > 0 ? "—" : d.Day.LastOut?.ToString("h:mm tt") ?? "—")</td>
+                                    <td class="text-nowrap fw-semibold">@(d.LeftEarly ? ReportService.FormatDuration(d.Early) : "—")</td>
+                                    <td>
+                                        <div class="d-flex flex-wrap gap-1">
+                                            @if (d.IsLate)
+                                            {
+                                                <span class="badge-soft warn">Late</span>
+                                            }
+                                            @if (d.LeftEarly)
+                                            {
+                                                <span class="badge-soft bad">Left early</span>
+                                            }
+                                            @if (d.OnTime)
+                                            {
+                                                <span class="badge-soft good">On time</span>
+                                            }
+                                            @if (d.Early is null)
+                                            {
+                                                @if (d.Day.Day == Settings.Today)
+                                                {
+                                                    <span class="badge-soft" title="Leaving early is known after the last check-out of the day">@(d.Day.Open > 0 ? "Inside" : "Day not over")</span>
+                                                }
+                                                else
+                                                {
+                                                    <span class="badge-soft" title="No check-out, so leaving early cannot be known">No check-out</span>
+                                                }
+                                            }
+                                        </div>
+                                    </td>
+                                </tr>
+                            }
+                            @if (shown.Count == 0)
+                            {
+                                <tr class="empty-row"><td colspan="8">No such days in this period.</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    // The two tabs (shown when more than one person is listed): a line per person, or a line per person and day.
+    private const string ByPerson = "person", ByDay = "day";
+    private string _tab = ByPerson;
+
+    private const string All = "all", Problems = "problems", LateOnly = "late", EarlyOnly = "early";
+
+    [CascadingParameter]
+    private Task<AuthenticationState> State { get; set; } = default!;
+
+    private Viewer? _viewer;
+    private int? _memberId;
+    private DateTime _from;
+    private DateTime _to;
+    private string _only = All;
+    private List<MemberChoice> _members = [];
+    private List<DayPunctuality> _days = [];
+    private List<PunctualitySummary> _summary = [];
+    private bool _busy;
+    private bool _loaded;
+    private string? _error;
+
+    /// <summary>The one member shown, or null for all the viewer may see.</summary>
+    private int? Showing => _viewer?.Limit(_memberId);
+
+    /// <summary>The days of the "Days" choice, newest first.</summary>
+    private List<DayPunctuality> Filtered => _days
+        .Where(d => _only switch
+        {
+            Problems => d.IsLate || d.LeftEarly,
+            LateOnly => d.IsLate,
+            EarlyOnly => d.LeftEarly,
+            _ => true
+        })
+        .OrderByDescending(d => d.Day.Day).ThenBy(d => d.Day.Code)
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _to = Settings.Today;
+        _from = _to.AddDays(-6);
+        _viewer = Reports.ViewerFor((await State).User);
+        if (_viewer.SeesOthers)
+            _members = (await Reports.GetMemberChoicesAsync(_viewer)).Where(m => !Schedule.IsExempt(m.UserId)).ToList();
+        await LoadAsync();
+    }
+
+    private Task SetAsync(int daysBack)
+    {
+        _to = Settings.Today;
+        _from = _to.AddDays(-daysBack);
+        return LoadAsync();
+    }
+
+    private Task ThisMonthAsync()
+    {
+        _to = Settings.Today;
+        _from = new DateTime(_to.Year, _to.Month, 1);
+        return LoadAsync();
+    }
+
+    private Task ShowMemberAsync(int userId)
+    {
+        _memberId = userId;
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_viewer is null)
+            return;
+        if (_to < _from)
+            (_from, _to) = (_to, _from);
+        _busy = true;
+        _error = null;
+        try
+        {
+            _days = await Reports.GetPunctualityAsync(_viewer, _from, _to, _memberId);
+            _summary = ReportService.SummarizePunctuality(_days);
+        }
+        catch (InvalidOperationException ex)
+        {
+            _error = ex.Message;
+            _days = [];
+            _summary = [];
+        }
+        finally
+        {
+            _busy = false;
+            _loaded = true;
+        }
+    }
+}

@@ -1,0 +1,216 @@
+@page "/my-time"
+@inject ScheduleService Schedule
+@inject SettingsService Settings
+
+@* A staff member's own working time and half days (changed here if Settings lets staff do that). *@
+
+<PageTitle>My working time</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">My working time</h1>
+        <p class="page-subtitle">Late entry and leaving early are counted from these hours.</p>
+    </div>
+</div>
+
+@if (_message is not null)
+{
+    <div class="alert @(_messageIsError ? "alert-danger" : "alert-success") py-2">@_message</div>
+}
+
+@if (!_loaded)
+{
+    <p class="text-muted">Loading…</p>
+}
+else if (!_isStaff)
+{
+    <div class="card"><div class="card-body text-muted">Working times are for staff. You set them for everyone on <a href="admin/settings?tab=times">Settings</a>.</div></div>
+}
+else
+{
+    var canChange = Schedule.Current.StaffSetOwn;
+    var changes = Schedule.UsualChanges(_userId);
+    var current = changes.LastOrDefault(c => c.From <= Settings.Today);
+    @if (Schedule.IsExempt(_userId))
+    {
+        <div class="alert alert-info py-2">You are not included in the Late / early report.</div>
+    }
+    @if (!canChange)
+    {
+        <div class="alert alert-info py-2">Your working time is set by the office's admin. Ask them if it should change.</div>
+    }
+    <div class="row g-3">
+        <div class="col-lg-5">
+            <div class="card h-100">
+                <div class="card-body">
+                    <h2 class="section-title">Usual working time</h2>
+                    <div class="section-sub">
+                        Every day, except your half days@(current is { From.Year: > 2000 } ? $" · since {current.From:dd-MMM-yyyy}" : "")
+                    </div>
+                    <div class="stat-value mb-3">@Schedule.UsualFor(_userId, Settings.Today).Text</div>
+                    @if (canChange)
+                    {
+                        <div class="filters">
+                            <div class="field wide">
+                                <label class="field-label" for="usual">Change to</label>
+                                <select id="usual" class="form-select" @bind="_usualKey">
+                                    @foreach (var time in Schedule.Current.FullDays)
+                                    {
+                                        <option value="@time.Key">@time.Text</option>
+                                    }
+                                </select>
+                            </div>
+                            <button class="btn btn-primary" @onclick="SaveUsualAsync">Save</button>
+                        </div>
+                        <div class="form-text">Counts from today on. Earlier days keep the time you had then.</div>
+                    }
+                    @if (changes.Count > 1 || changes.Any(c => c.From > Settings.Today))
+                    {
+                        <table class="table align-middle mt-3 mb-0">
+                            <thead><tr><th>From</th><th>Usual working time</th></tr></thead>
+                            <tbody>
+                                @foreach (var change in changes.Reverse())
+                                {
+                                    <tr>
+                                        <td class="text-nowrap">@(change.From.Year > 2000 ? change.From.ToString("dd-MMM-yyyy") : "The start")</td>
+                                        <td>
+                                            @change.Time.Text
+                                            @if (change.From > Settings.Today)
+                                            {
+                                                <span class="badge-soft info ms-1">Coming</span>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-7">
+            <div class="card h-100">
+                <div class="card-body">
+                    <h2 class="section-title">Half-day leave</h2>
+                    <div class="section-sub">On these days you work the shorter hours</div>
+                    @if (canChange && Schedule.Current.HalfDays.Any())
+                    {
+                        <div class="filters mb-3">
+                            <div class="field">
+                                <label class="field-label" for="half-day">Date</label>
+                                <input id="half-day" type="date" class="form-control" min="@Settings.Today.ToString("yyyy-MM-dd")" @bind="_halfDay" />
+                            </div>
+                            <div class="field wide">
+                                <label class="field-label" for="half-time">I will work</label>
+                                <select id="half-time" class="form-select" @bind="_halfKey">
+                                    @foreach (var time in Schedule.Current.HalfDays)
+                                    {
+                                        <option value="@time.Key">@time.Text</option>
+                                    }
+                                </select>
+                            </div>
+                            <button class="btn btn-primary" @onclick="AddHalfDayAsync">Add half day</button>
+                        </div>
+                    }
+                    <div class="table-responsive">
+                        <table class="table table-hover align-middle mb-0">
+                            <thead><tr><th>Date</th><th>Working time</th><th></th></tr></thead>
+                            <tbody>
+                                @foreach (var half in _halfDays)
+                                {
+                                    <tr>
+                                        <td class="text-nowrap">@half.Day.ToString("ddd, dd-MMM-yyyy")</td>
+                                        <td><span class="badge-soft info">Half day</span> <span class="ms-1">@half.Time.Text</span></td>
+                                        <td class="text-end">
+                                            @if (canChange && half.Day >= Settings.Today)
+                                            {
+                                                <button class="btn btn-sm btn-outline-danger" @onclick="() => RemoveHalfDayAsync(half)">Remove</button>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                                @if (_halfDays.Count == 0)
+                                {
+                                    <tr class="empty-row"><td colspan="3">No half days in the last 30 days or coming up.</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> State { get; set; } = default!;
+
+    private int _userId;
+    private bool _isStaff;
+    private bool _loaded;
+    private string? _usualKey;
+    private DateTime _halfDay;
+    private string? _halfKey;
+    private List<HalfDay> _halfDays = [];
+    private string? _message;
+    private bool _messageIsError;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await State).User;
+        _userId = int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : 0;
+        _isStaff = user.IsInRole(Roles.Staff);
+        _usualKey = Schedule.UsualFor(_userId, Settings.Today).Key;
+        _halfDay = Settings.Today;
+        _halfKey = Schedule.Current.HalfDays.FirstOrDefault()?.Key;
+        if (_isStaff)
+            await LoadAsync();
+        _loaded = true;
+    }
+
+    private async Task LoadAsync() =>
+        _halfDays = (await Schedule.GetHalfDaysAsync(Settings.Today.AddDays(-30), Settings.Today.AddYears(1), _userId))
+            .OrderByDescending(h => h.Day).ToList();
+
+    private async Task SaveUsualAsync()
+    {
+        if (!Allowed())
+            return;
+        var error = await Schedule.SetUsualAsync([_userId], _usualKey, Settings.Today);
+        Show(error, $"Your usual working time is {Schedule.UsualFor(_userId, Settings.Today).Text} from today. Earlier days keep the time you had.");
+    }
+
+    private async Task AddHalfDayAsync()
+    {
+        if (!Allowed())
+            return;
+        if (_halfDay < Settings.Today)
+        {
+            Show("Choose today or a later date. For an earlier day, ask the office's admin.", "");
+            return;
+        }
+        Show(await Schedule.SetHalfDayAsync([_userId], _halfDay, _halfKey), $"Half day added for {_halfDay:dd-MMM-yyyy}.");
+        await LoadAsync();
+    }
+
+    private async Task RemoveHalfDayAsync(HalfDay half)
+    {
+        if (!Allowed() || half.Day < Settings.Today)
+            return;
+        Show(await Schedule.SetHalfDayAsync([_userId], half.Day, null), $"Half day on {half.Day:dd-MMM-yyyy} removed.");
+        await LoadAsync();
+    }
+
+    /// <summary>Checked again at each change: the admin may have switched it off since the page opened.</summary>
+    private bool Allowed()
+    {
+        if (_isStaff && Schedule.Current.StaffSetOwn)
+            return true;
+        Show("Your working time is set by the office's admin.", "");
+        return false;
+    }
+
+    private void Show(string? error, string done) =>
+        (_message, _messageIsError) = error is null ? (done, false) : (error, true);
+}

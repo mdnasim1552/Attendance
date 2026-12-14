@@ -1,0 +1,30 @@
+@* One number with its label: icon and label on top, the number, a short note. Accent = the highlighted (mint) card. *@
+
+<div class="stat @(Accent ? "accent" : "")">
+    <div class="stat-head">
+        <span class="stat-icon"><Icon Name="@Icon" Size="16" /></span>
+        <span>@Label</span>
+    </div>
+    <div class="stat-value">@Value</div>
+    @if (Note is not null)
+    {
+        <div class="stat-note">@Note</div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Icon { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Value { get; set; } = "";
+
+    [Parameter]
+    public string? Note { get; set; }
+
+    [Parameter]
+    public bool Accent { get; set; }
+}

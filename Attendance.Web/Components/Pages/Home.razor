@@ -3,16 +3,19 @@
 @inject SettingsService Settings
 @inject BridgeService Bridge
 
-@* The super admin (or everyone, if allowed): today at the office. Staff: their own month and last visits. *@
+@* Whoever sees everyone: today at the office. Staff: their own month and last visits, and today's visits of the people they may see. *@
 
 <PageTitle>Dashboard</PageTitle>
 
 <div class="page-header">
     <div>
-        <h1 class="page-title">@(_viewer?.SeesEveryone == true ? "Today at the office" : $"Hello, {_name}")</h1>
-        <p class="page-subtitle">@Settings.Today.ToString("dddd, dd MMMM yyyy")</p>
+        <h1 class="page-title">@(_viewer?.SeesEveryone == true ? "Attendance overview" : $"Hi, {_name}")</h1>
+        <p class="page-subtitle">
+            @(_viewer?.SeesEveryone == true ? $"Here is how {Settings.Current.OfficeName} is doing today" : "Here is your attendance"),
+            @Settings.Today.ToString("dddd, dd MMMM yyyy").
+        </p>
     </div>
-    <a class="btn btn-outline-primary" href="report">Full report →</a>
+    <a class="btn btn-primary" href="report"><Icon Name="chart" Size="16" />Full report</a>
 </div>
 
 @if (_error is not null)
@@ -25,44 +28,85 @@ else if (_viewer is null)
 }
 else if (_viewer.SeesEveryone)
 {
-    @if (_bridgeLoaded && BridgeHealth.Problem(_bridge, Settings.Now) is { } warning)
+    var problem = _bridgeLoaded ? BridgeHealth.Problem(_bridge, Settings.Now) : null;
+    var inside = _today.Count(v => v.CheckOut is null);
+    var people = _today.Select(v => v.UserId).Distinct().Count();
+    @if (problem is not null)
     {
-        <div class="alert alert-warning">@warning <a href="admin/settings">Settings →</a></div>
+        <div class="alert alert-warning">@problem <a href="admin/settings?tab=machine">Open Settings</a></div>
     }
 
     <div class="tiles">
-        <div class="tile"><span>Visits today</span><strong>@_today.Count</strong></div>
-        <div class="tile"><span>People today</span><strong>@_today.Select(v => v.UserId).Distinct().Count()</strong></div>
-        <div class="tile"><span>Inside now</span><strong>@_today.Count(v => v.CheckOut is null)</strong><small>checked in, not out yet</small></div>
-        <div class="tile"><span>Visits, last 7 days</span><strong>@_days.TakeLast(7).Sum(d => d.Visits)</strong></div>
+        <StatCard Icon="users" Label="People today" Value="@people.ToString()" Note="came to the office" />
+        <StatCard Icon="login" Label="Visits today" Value="@_today.Count.ToString()" Note="check-ins" />
+        <StatCard Icon="trend" Label="Visits, last 7 days" Value="@_days.TakeLast(7).Sum(d => d.Visits).ToString()"
+                  Note="@($"{_days.TakeLast(7).Count(d => d.Visits > 0)} days with visits")" />
+        <StatCard Icon="clock" Label="Inside now" Value="@inside.ToString()" Note="checked in, not out yet" Accent />
     </div>
 
-    <div class="card mb-3">
-        <div class="card-body">
-            <h2 class="section-title">Visits per day (last 14 days)</h2>
-            <DayChart Days="_days" />
+    <div class="row g-3 mb-3">
+        <div class="@(_bridgeLoaded ? "col-lg-8" : "col-12")">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="d-flex align-items-start">
+                        <div class="me-auto">
+                            <h2 class="section-title">Visits per day</h2>
+                            <div class="section-sub">Last 14 days</div>
+                        </div>
+                        <a class="icon-btn" href="visits" title="Open Attendance"><Icon Name="arrow" Size="16" /></a>
+                    </div>
+                    <DayChart Days="_days" />
+                </div>
+            </div>
         </div>
+        @if (_bridgeLoaded)
+        {
+            <div class="col-lg-4">
+                <div class="card h-100">
+                    <div class="card-body">
+                        <div class="d-flex align-items-start">
+                            <div class="me-auto">
+                                <h2 class="section-title">Attendance machine</h2>
+                                <div class="section-sub">Through the bridge on the office PC</div>
+                            </div>
+                            <a class="icon-btn" href="admin/settings?tab=machine" title="Open Settings"><Icon Name="arrow" Size="16" /></a>
+                        </div>
+                        <div class="mb-3">
+                            <span class="badge-soft @(problem is null ? "good" : "warn")">@(problem is null ? "Connected" : "Needs attention")</span>
+                        </div>
+                        <dl class="leaders">
+                            <div><dt>Machine last contact</dt><dd>@(_bridge?.Status.MachineLastContact?.ToString("dd-MMM h:mm tt") ?? "never")</dd></div>
+                            <div><dt>Bridge last reported</dt><dd>@(_bridge?.At.ToString("dd-MMM h:mm tt") ?? "never")</dd></div>
+                            <div><dt>Punches waiting on the PC</dt><dd>@(_bridge?.Status.PunchesWaiting ?? 0)</dd></div>
+                            <div><dt>Machine serial</dt><dd>@(_bridge?.Status.MachineSerial ?? "—")</dd></div>
+                        </dl>
+                    </div>
+                </div>
+            </div>
+        }
     </div>
 
     <div class="card">
         <div class="card-body">
             <h2 class="section-title">Today's visits</h2>
+            <div class="section-sub">@_today.Count check-ins by @people people</div>
             <div class="table-responsive">
-                <table class="table table-sm align-middle mb-0">
-                    <thead class="table-light"><tr><th>Name</th><th>In</th><th>Out</th><th class="text-end">Time inside</th></tr></thead>
+                <table class="table table-hover align-middle mb-0">
+                    <thead><tr><th>Person</th><th>Check in</th><th>Check out</th><th class="text-end">Time inside</th><th>Status</th></tr></thead>
                     <tbody>
                         @foreach (var v in _today)
                         {
                             <tr>
-                                <td><span class="text-muted small me-1">@v.Code</span>@v.Name</td>
-                                <td>@v.CheckIn.ToString("h:mm tt")</td>
-                                <td>@if (v.CheckOut is DateTime o) { @o.ToString("h:mm tt") } else { <span class="badge-soft good">inside</span> }</td>
-                                <td class="text-end">@ReportService.FormatDuration(v.Duration)</td>
+                                <td><PersonCell Name="@v.Name" Code="@v.Code" /></td>
+                                <td class="text-nowrap">@v.CheckIn.ToString("h:mm tt")</td>
+                                <td class="text-nowrap">@(v.CheckOut?.ToString("h:mm tt") ?? "—")</td>
+                                <td class="text-end text-nowrap">@ReportService.FormatDuration(v.Duration)</td>
+                                <td><span class="badge-soft @(v.CheckOut is null ? "good" : "")">@(v.CheckOut is null ? "Inside" : "Left")</span></td>
                             </tr>
                         }
                         @if (_today.Count == 0)
                         {
-                            <tr class="empty-row"><td colspan="4">No visits yet today.</td></tr>
+                            <tr class="empty-row"><td colspan="5">No visits yet today.</td></tr>
                         }
                     </tbody>
                 </table>
@@ -74,18 +118,19 @@ else
 {
     var month = ReportService.Summarize(_monthDays).FirstOrDefault();
     <div class="tiles">
-        <div class="tile"><span>Days this month</span><strong>@(month?.Days ?? 0)</strong></div>
-        <div class="tile"><span>Visits this month</span><strong>@(month?.Visits ?? 0)</strong></div>
-        <div class="tile"><span>Time inside this month</span><strong>@ReportService.FormatDuration(month?.Total ?? TimeSpan.Zero)</strong></div>
-        <div class="tile"><span>Average a day</span><strong>@ReportService.FormatDuration(month?.AveragePerDay ?? TimeSpan.Zero)</strong></div>
+        <StatCard Icon="calendar" Label="Days this month" Value="@((month?.Days ?? 0).ToString())" Note="days you came" />
+        <StatCard Icon="login" Label="Visits this month" Value="@((month?.Visits ?? 0).ToString())" Note="check-ins" />
+        <StatCard Icon="timer" Label="Average a day" Value="@ReportService.FormatDuration(month?.AveragePerDay ?? TimeSpan.Zero)" Note="on the days you came" />
+        <StatCard Icon="clock" Label="Time inside this month" Value="@ReportService.FormatDuration(month?.Total ?? TimeSpan.Zero)" Note="all visits together" Accent />
     </div>
 
     <div class="card">
         <div class="card-body">
             <h2 class="section-title">Your last visits</h2>
+            <div class="section-sub">The last 30 days</div>
             <div class="table-responsive">
-                <table class="table table-sm align-middle mb-0">
-                    <thead class="table-light"><tr><th>Date</th><th>Check-ins and check-outs</th><th class="text-end">Time inside</th></tr></thead>
+                <table class="table table-hover align-middle mb-0">
+                    <thead><tr><th>Date</th><th>Check-ins and check-outs</th><th class="text-end">Time inside</th></tr></thead>
                     <tbody>
                         @foreach (var d in _recentDays)
                         {
@@ -104,6 +149,42 @@ else
             </div>
         </div>
     </div>
+
+    @if (_viewer.SeesOthers)
+    {
+        <div class="card mt-3">
+            <div class="card-body">
+                <div class="d-flex align-items-start">
+                    <div class="me-auto">
+                        <h2 class="section-title">Today, the people you may see</h2>
+                        <div class="section-sub">@_today.Count check-ins by @_today.Select(v => v.UserId).Distinct().Count() people</div>
+                    </div>
+                    <a class="icon-btn" href="visits" title="Open Attendance"><Icon Name="arrow" Size="16" /></a>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead><tr><th>Person</th><th>Check in</th><th>Check out</th><th class="text-end">Time inside</th><th>Status</th></tr></thead>
+                        <tbody>
+                            @foreach (var v in _today)
+                            {
+                                <tr>
+                                    <td><PersonCell Name="@v.Name" Code="@v.Code" /></td>
+                                    <td class="text-nowrap">@v.CheckIn.ToString("h:mm tt")</td>
+                                    <td class="text-nowrap">@(v.CheckOut?.ToString("h:mm tt") ?? "—")</td>
+                                    <td class="text-end text-nowrap">@ReportService.FormatDuration(v.Duration)</td>
+                                    <td><span class="badge-soft @(v.CheckOut is null ? "good" : "")">@(v.CheckOut is null ? "Inside" : "Left")</span></td>
+                                </tr>
+                            }
+                            @if (_today.Count == 0)
+                            {
+                                <tr class="empty-row"><td colspan="5">None of them has come yet today.</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    }
 }
 
 @code {
@@ -142,8 +223,12 @@ else
             }
             else
             {
-                _monthDays = await Reports.GetDailyReportAsync(_viewer, new DateTime(today.Year, today.Month, 1), today);
-                _recentDays = (await Reports.GetDailyReportAsync(_viewer, today.AddDays(-29), today)).OrderByDescending(d => d.Day).Take(10).ToList();
+                // Their own month and days; then today's visits of the others they may see.
+                var me = _viewer.UserId;
+                _monthDays = await Reports.GetDailyReportAsync(_viewer, new DateTime(today.Year, today.Month, 1), today, me);
+                _recentDays = (await Reports.GetDailyReportAsync(_viewer, today.AddDays(-29), today, me)).OrderByDescending(d => d.Day).Take(10).ToList();
+                if (_viewer.SeesOthers)
+                    _today = (await Reports.GetVisitsAsync(_viewer, today, today)).Where(v => v.UserId != me).OrderBy(v => v.CheckIn).ToList();
             }
         }
         catch (InvalidOperationException ex)

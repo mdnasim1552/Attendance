@@ -3,26 +3,26 @@
 @inject SettingsService Settings
 @inject NavigationManager Nav
 
-@* Each member's days: every check-in and check-out, time inside per visit and per day. *@
+@* Each member's days: every check-in and check-out, time inside per visit and per day. Two tabs: by person, day by day. *@
 
-<PageTitle>Attendance report</PageTitle>
+<PageTitle>Reports</PageTitle>
 
 <div class="page-header">
     <div>
-        <h1 class="page-title">Attendance report</h1>
+        <h1 class="page-title">Reports</h1>
         <p class="page-subtitle">Every check-in and check-out of each day, and the time spent inside.</p>
     </div>
-    <a class="btn btn-success" href="@ExportUrl" download target="_blank" rel="noopener">Download Excel</a>
+    <a class="btn btn-primary" href="@ExportUrl" download target="_blank" rel="noopener"><Icon Name="download" Size="16" />Download Excel</a>
 </div>
 
 <div class="card mb-3">
     <div class="card-body filters">
-        @if (_viewer?.SeesEveryone == true)
+        @if (_viewer?.SeesOthers == true)
         {
             <div class="field wide">
                 <label class="field-label" for="member">Person</label>
                 <select id="member" class="form-select" @bind="_memberId" @bind:after="LoadAsync">
-                    <option value="">Everyone</option>
+                    <option value="">@(_viewer?.SeesEveryone == true ? "Everyone" : "Everyone I may see")</option>
                     @foreach (var m in _members)
                     {
                         <option value="@m.UserId">@m.Code · @m.Name</option>
@@ -60,24 +60,37 @@ else if (_days.Count > 0)
     <div class="tiles">
         @if (Showing is null)
         {
-            <div class="tile"><span>People</span><strong>@_summary.Count</strong></div>
+            <StatCard Icon="users" Label="People" Value="@_summary.Count.ToString()" Note="with visits in the period" />
         }
-        <div class="tile"><span>Days attended</span><strong>@_days.Count</strong></div>
-        <div class="tile"><span>Visits</span><strong>@_days.Sum(d => d.Sessions.Count)</strong></div>
-        <div class="tile"><span>Time inside</span><strong>@ReportService.FormatDuration(_summary.Aggregate(TimeSpan.Zero, (s, m) => s + m.Total))</strong></div>
-        <div class="tile"><span>No check-out</span><strong class="@(_days.Sum(d => d.Open) > 0 ? "text-warning" : "")">@_days.Sum(d => d.Open)</strong></div>
+        <StatCard Icon="calendar" Label="Days attended" Value="@_days.Count.ToString()" Note="person-days" />
+        <StatCard Icon="login" Label="Visits" Value="@_days.Sum(d => d.Sessions.Count).ToString()" Note="check-ins" />
+        <StatCard Icon="clock" Label="Time inside" Value="@ReportService.FormatDuration(_summary.Aggregate(TimeSpan.Zero, (s, m) => s + m.Total))" Note="all visits together" />
+        <StatCard Icon="alert" Label="No check-out" Value="@_days.Sum(d => d.Open).ToString()" Note="visits to review" Accent />
     </div>
 
-    @if (Showing is null)
-    {
-        <div class="card mb-3">
-            <div class="card-body">
-                <h2 class="section-title">By person</h2>
+    <div class="card">
+        <div class="card-body">
+            @if (Showing is null)
+            {
+                <div class="tabs mb-3" role="tablist" aria-label="Report">
+                    <button type="button" role="tab" class="tab @(_tab == ByPerson ? "active" : "")" aria-selected="@(_tab == ByPerson ? "true" : "false")"
+                            @onclick="() => _tab = ByPerson">By person <span class="tab-count">@_summary.Count</span></button>
+                    <button type="button" role="tab" class="tab @(_tab == ByDay ? "active" : "")" aria-selected="@(_tab == ByDay ? "true" : "false")"
+                            @onclick="() => _tab = ByDay">Day by day <span class="tab-count">@_days.Count</span></button>
+                </div>
+            }
+            else
+            {
+                <h2 class="section-title">Day by day: @_days[0].Name (@_days[0].Code)</h2>
+            }
+
+            @if (Showing is null && _tab == ByPerson)
+            {
                 <div class="table-responsive">
-                    <table class="table table-sm table-hover align-middle mb-0">
-                        <thead class="table-light">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead>
                             <tr>
-                                <th>Name</th><th class="text-end">Days</th><th class="text-end">Visits</th>
+                                <th>Person</th><th class="text-end">Days</th><th class="text-end">Visits</th>
                                 <th class="text-end">Time inside</th><th class="text-end">Avg / day</th><th class="text-end">No check-out</th><th></th>
                             </tr>
                         </thead>
@@ -85,59 +98,60 @@ else if (_days.Count > 0)
                             @foreach (var s in _summary)
                             {
                                 <tr>
-                                    <td><span class="text-muted small me-1">@s.Code</span>@s.Name</td>
+                                    <td><PersonCell Name="@s.Name" Code="@s.Code" /></td>
                                     <td class="text-end">@s.Days</td>
                                     <td class="text-end">@s.Visits</td>
                                     <td class="text-end">@ReportService.FormatDuration(s.Total)</td>
                                     <td class="text-end">@ReportService.FormatDuration(s.AveragePerDay)</td>
-                                    <td class="text-end @(s.Open > 0 ? "text-warning" : "text-muted")">@s.Open</td>
-                                    <td class="text-end"><button class="btn btn-sm btn-link" @onclick="() => ShowMemberAsync(s.UserId)">Details →</button></td>
+                                    <td class="text-end">@if (s.Open > 0) { <span class="badge-soft warn">@s.Open</span> } else { <span class="text-muted">0</span> }</td>
+                                    <td class="text-end"><button class="btn btn-sm btn-outline-secondary" @onclick="() => ShowMemberAsync(s.UserId)">Details</button></td>
                                 </tr>
                             }
                         </tbody>
                     </table>
                 </div>
-            </div>
-        </div>
-    }
-
-    <div class="card">
-        <div class="card-body">
-            <h2 class="section-title">Day by day@(Showing is null ? "" : $": {_days[0].Name} ({_days[0].Code})")</h2>
-            <div class="table-responsive" style="max-height: 70vh">
-                <table class="table table-sm align-middle mb-0">
-                    <thead class="table-light sticky-top">
-                        <tr>
-                            @if (Showing is null)
-                            {
-                                <th>Name</th>
-                            }
-                            <th>Date</th><th>Check-ins and check-outs</th><th>First in</th><th>Last out</th><th class="text-end">Time inside</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var d in _days)
-                        {
+            }
+            else
+            {
+                <div class="table-responsive" style="max-height: 70vh">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead class="sticky-top">
                             <tr>
                                 @if (Showing is null)
                                 {
-                                    <td class="text-nowrap">@d.Name <span class="text-muted small">@d.Code</span></td>
+                                    <th>Person</th>
                                 }
-                                <td class="text-nowrap">@d.Day.ToString("ddd, dd-MMM-yyyy")</td>
-                                <td><Sessions Day="d" /></td>
-                                <td class="text-nowrap">@d.FirstIn.ToString("h:mm tt")</td>
-                                <td class="text-nowrap">@(d.LastOut?.ToString("h:mm tt") ?? "—")</td>
-                                <td class="text-end text-nowrap fw-semibold">@ReportService.FormatDuration(d.Total)</td>
+                                <th>Date</th><th>Check-ins and check-outs</th><th>First in</th><th>Last out</th><th class="text-end">Time inside</th>
                             </tr>
-                        }
-                    </tbody>
-                </table>
-            </div>
+                        </thead>
+                        <tbody>
+                            @foreach (var d in _days)
+                            {
+                                <tr>
+                                    @if (Showing is null)
+                                    {
+                                        <td><PersonCell Name="@d.Name" Code="@d.Code" /></td>
+                                    }
+                                    <td class="text-nowrap">@d.Day.ToString("ddd, dd-MMM-yyyy")</td>
+                                    <td><Sessions Day="d" /></td>
+                                    <td class="text-nowrap">@d.FirstIn.ToString("h:mm tt")</td>
+                                    <td class="text-nowrap">@(d.LastOut?.ToString("h:mm tt") ?? "—")</td>
+                                    <td class="text-end text-nowrap fw-semibold">@ReportService.FormatDuration(d.Total)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
         </div>
     </div>
 }
 
 @code {
+    // The two tabs (shown when more than one person is listed): a line per person, or a line per person and day.
+    private const string ByPerson = "person", ByDay = "day";
+    private string _tab = ByPerson;
+
     [CascadingParameter]
     private Task<AuthenticationState> State { get; set; } = default!;
 
@@ -164,10 +178,10 @@ else if (_days.Count > 0)
     protected override async Task OnInitializedAsync()
     {
         _to = Settings.Today;
-        _from = _to.AddDays(-29);
+        _from = new DateTime(_to.Year, _to.Month, 1); // opens on this month; the buttons change the period
         _memberId = MemberId;
         _viewer = Reports.ViewerFor((await State).User);
-        if (_viewer.SeesEveryone)
+        if (_viewer.SeesOthers)
             _members = await Reports.GetMemberChoicesAsync(_viewer);
         await LoadAsync();
     }

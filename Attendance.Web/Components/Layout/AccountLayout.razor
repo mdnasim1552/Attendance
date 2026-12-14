@@ -5,8 +5,15 @@
 
 <div class="account-page">
     <div class="account-card">
-        <div class="account-brand">@Settings.Current.OfficeName</div>
-        <div class="account-sub">Attendance</div>
+        <div class="account-brand">
+            <CompanyLogo Height="30" />
+        </div>
+        <div class="account-sub">@Sub</div>
         @Body
     </div>
 </div>
+
+@code {
+    /// <summary>"Dhaka office · Attendance".</summary>
+    private string Sub => CompanyLogo.OfficeLine(Settings.Current.OfficeName) is { Length: > 0 } office ? $"{office} · Attendance" : "Attendance";
+}

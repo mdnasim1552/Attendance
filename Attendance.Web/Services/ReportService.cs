@@ -4,11 +4,30 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Attendance.Web.Services;
 
-/// <summary>Who is looking: a member sees only their own attendance unless Settings lets members see everyone's.</summary>
-public sealed record Viewer(int UserId, bool IsSuperAdmin, bool SeesEveryone)
+/// <summary>
+/// Who is looking. A staff member sees their own attendance, plus the people the super admin chose for them
+/// (<paramref name="Others"/>, People page), or everyone's (chosen for them, or Settings lets all staff see everyone).
+/// </summary>
+public sealed record Viewer(int UserId, bool IsSuperAdmin, bool SeesEveryone, IReadOnlySet<int>? Others = null)
 {
-    /// <summary>The member to show: the one asked for if allowed, otherwise the viewer themself.</summary>
-    public int? Limit(int? memberId) => SeesEveryone ? memberId : UserId;
+    /// <summary>True when the viewer sees someone besides themself: pages then show names and a person filter.</summary>
+    public bool SeesOthers => SeesEveryone || Others is { Count: > 0 };
+
+    public bool CanSee(int memberId) => SeesEveryone || memberId == UserId || Others?.Contains(memberId) == true;
+
+    /// <summary>
+    /// The one member to show, or null for all the viewer may see: the one asked for if allowed, the viewer
+    /// themself if not allowed (or if they see nobody else).
+    /// </summary>
+    public int? Limit(int? memberId) => memberId switch
+    {
+        int id when CanSee(id) => id,
+        not null => UserId,
+        null => SeesOthers ? null : UserId
+    };
+
+    /// <summary>Everyone the viewer may see, themself included; null when they see everyone.</summary>
+    public IReadOnlyList<int>? VisibleIds => SeesEveryone ? null : [UserId, .. Others ?? (IReadOnlySet<int>)new HashSet<int>()];
 }
 
 public sealed record VisitRow(int VisitId, int UserId, string Code, string Name, DateTime CheckIn, DateTime? CheckOut)
@@ -37,10 +56,25 @@ public sealed record MemberSummary(int UserId, string Code, string Name, int Day
 
 public sealed record MemberChoice(int UserId, string Code, string Name);
 
+/// <summary>
+/// A member's day against their working time (the usual one, or that day's half day): how late they came and how
+/// early they left. <paramref name="Early"/> is null while it cannot be known: no check-out, or still inside today.
+/// </summary>
+public sealed record DayPunctuality(MemberDay Day, WorkTime Time, TimeSpan Late, TimeSpan? Early)
+{
+    public bool IsLate => Late > TimeSpan.Zero;
+    public bool LeftEarly => Early > TimeSpan.Zero;
+    public bool OnTime => !IsLate && Early == TimeSpan.Zero;
+}
+
+/// <summary>A member's period: how often and how long they were late or left early.</summary>
+public sealed record PunctualitySummary(int UserId, string Code, string Name, int Days, int LateDays, TimeSpan LateTotal,
+    int EarlyDays, TimeSpan EarlyTotal, int OnTimeDays);
+
 public sealed record DayCount(DateTime Day, int Visits, int Members);
 
 /// <summary>Attendance lists and reports, always limited to what the viewer may see.</summary>
-public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, SettingsService settings)
+public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, SettingsService settings, AccessService access, ScheduleService schedule)
 {
     public const int MaxDays = 366;
 
@@ -48,7 +82,10 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
     {
         var id = int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var value) ? value : 0;
         var admin = user.IsInRole(Roles.SuperAdmin);
-        return new Viewer(id, admin, admin || settings.Current.MembersSeeEveryone);
+        if (admin || settings.Current.MembersSeeEveryone)
+            return new Viewer(id, admin, true);
+        var rule = access.For(id);
+        return new Viewer(id, false, rule.Everyone, rule.People);
     }
 
     /// <summary>Visits that checked in from <paramref name="from"/> to <paramref name="to"/> (whole days), newest first.</summary>
@@ -60,6 +97,8 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         var query = db.Visits.AsNoTracking().Where(v => v.CheckIn >= start && v.CheckIn < end);
         if (limit is int id)
             query = query.Where(v => v.UserId == id);
+        else if (viewer.VisibleIds is { } visible)
+            query = query.Where(v => visible.Contains(v.UserId));
         return await query.OrderByDescending(v => v.CheckIn)
             .Select(v => new VisitRow(v.Id, v.UserId, v.User.Login, v.User.Name, v.CheckIn, v.CheckOut))
             .ToListAsync();
@@ -94,6 +133,43 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
             .ToList();
     }
 
+    /// <summary>
+    /// Each attended day against the member's working time: late when the first check-in is after the start, left
+    /// early when the last check-out is before the end (both beyond the allowed minutes). The working time is the
+    /// one the member had on that day. Days without attendance, and people left out of the report, are not listed.
+    /// </summary>
+    public async Task<List<DayPunctuality>> GetPunctualityAsync(Viewer viewer, DateTime from, DateTime to, int? memberId = null)
+    {
+        var days = await GetDailyReportAsync(viewer, from, to, memberId);
+        var halfDays = (await schedule.GetHalfDaysAsync(from, to)).ToDictionary(h => (h.UserId, h.Day), h => h.Time);
+        var grace = TimeSpan.FromMinutes(schedule.Current.GraceMinutes);
+        var now = settings.Now;
+        return days.Where(d => !schedule.IsExempt(d.UserId))
+            .Select(d => Judge(d, halfDays.GetValueOrDefault((d.UserId, d.Day)) ?? schedule.UsualFor(d.UserId, d.Day), grace, now))
+            .ToList();
+    }
+
+    public static DayPunctuality Judge(MemberDay day, WorkTime time, TimeSpan grace, DateTime now)
+    {
+        var start = day.Day + time.Start.ToTimeSpan();
+        var end = day.Day + time.End.ToTimeSpan();
+        var late = day.FirstIn - start > grace ? day.FirstIn - start : TimeSpan.Zero;
+        // Left early is known once the last visit has a check-out; today it can still change until the end time.
+        TimeSpan? early = day.Open > 0 || day.LastOut is not DateTime lastOut ? null
+            : end - lastOut > grace ? (day.Day == now.Date && now < end ? null : end - lastOut)
+            : TimeSpan.Zero;
+        return new DayPunctuality(day, time, late, early);
+    }
+
+    public static List<PunctualitySummary> SummarizePunctuality(IEnumerable<DayPunctuality> days) =>
+        days.GroupBy(d => d.Day.UserId)
+            .Select(g => new PunctualitySummary(g.Key, g.First().Day.Code, g.First().Day.Name, g.Count(),
+                g.Count(d => d.IsLate), g.Aggregate(TimeSpan.Zero, (sum, d) => sum + d.Late),
+                g.Count(d => d.LeftEarly), g.Aggregate(TimeSpan.Zero, (sum, d) => sum + (d.Early ?? TimeSpan.Zero)),
+                g.Count(d => d.OnTime)))
+            .OrderBy(s => s.Code)
+            .ToList();
+
     public static List<MemberSummary> Summarize(IEnumerable<MemberDay> days) =>
         days.GroupBy(d => d.UserId)
             .Select(g =>
@@ -108,13 +184,13 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
             .OrderBy(s => s.Code)
             .ToList();
 
-    /// <summary>Members the viewer may choose in reports (only themself unless they see everyone).</summary>
+    /// <summary>Members the viewer may choose in reports: themself and whoever else they may see.</summary>
     public async Task<List<MemberChoice>> GetMemberChoicesAsync(Viewer viewer)
     {
         await using var db = await dbFactory.CreateDbContextAsync();
         var query = db.Users.AsNoTracking().Where(u => u.Role == Roles.Staff);
-        if (!viewer.SeesEveryone)
-            query = query.Where(u => u.Id == viewer.UserId);
+        if (viewer.VisibleIds is { } visible)
+            query = query.Where(u => visible.Contains(u.Id));
         return await query.OrderBy(u => u.Login).Select(u => new MemberChoice(u.Id, u.Login, u.Name)).ToListAsync();
     }
 

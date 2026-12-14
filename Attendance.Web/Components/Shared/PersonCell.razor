@@ -1,0 +1,17 @@
+@* A person in a table: initials, name, and their ID underneath. *@
+
+<div class="person">
+    <Avatar Name="@Name" />
+    <div>
+        <div class="person-name">@Name</div>
+        <div class="person-sub">@Code</div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = "";
+
+    [Parameter]
+    public string? Code { get; set; }
+}

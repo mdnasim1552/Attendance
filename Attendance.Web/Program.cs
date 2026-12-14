@@ -30,6 +30,8 @@ builder.Services.AddDataProtection()
 builder.Services.AddMemoryCache();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<SettingsService>();
+builder.Services.AddSingleton<AccessService>();
+builder.Services.AddSingleton<ScheduleService>();
 builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<BridgeService>();
 builder.Services.AddSingleton<ReportService>();
@@ -127,7 +129,8 @@ app.MapGet("/report/export", async (HttpContext context, DateTime from, DateTime
     var viewer = reports.ViewerFor(context.User);
     var days = await reports.GetDailyReportAsync(viewer, from, to, member);
     var limit = viewer.Limit(member);
-    var who = limit is null ? null : days.FirstOrDefault() is { } d ? $"{d.Code} {d.Name}" : context.User.FindFirstValue(ClaimTypes.Name);
+    var who = limit is null ? (viewer.SeesEveryone ? null : "The staff you may see")
+        : days.FirstOrDefault() is { } d ? $"{d.Code} {d.Name}" : context.User.FindFirstValue(ClaimTypes.Name);
     var code = limit is null ? null : days.FirstOrDefault()?.Code ?? context.User.FindFirstValue("login");
     return Results.File(ReportExcel.Build(days, from, to, settings.Current.OfficeName, who), XlsxWriter.ContentType, ReportExcel.FileName(from, to, code));
 }).RequireAuthorization();

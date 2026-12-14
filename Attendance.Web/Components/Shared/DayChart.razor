@@ -1,16 +1,17 @@
 @inject SettingsService Settings
 
-@* One bar per day, height = visits that day. *@
+@* One bar per day, height = visits that day; today's bar is the dark one. *@
 
 <div class="day-chart">
     @{ var best = Math.Max(1, Days.Count == 0 ? 1 : Days.Max(d => d.Visits)); }
     @foreach (var day in Days)
     {
         var percent = (double)day.Visits / best * 100;
-        <div class="day @(day.Day == Settings.Today ? "today" : "")" title="@day.Day.ToString("ddd dd-MMM"): @day.Visits visits, @day.Members members">
+        <div class="day @(day.Day == Settings.Today ? "today" : "") @(day.Visits == 0 ? "empty" : "")"
+             title="@day.Day.ToString("ddd dd-MMM"): @day.Visits visits, @day.Members people">
             <span class="amount">@(day.Visits > 0 ? day.Visits : "")</span>
             <div class="bar" style="height:@(Math.Max(1, percent).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))%"></div>
-            <span class="label">@day.Day.ToString(Days.Count > 10 ? "dd" : "ddd")</span>
+            <span class="label">@day.Day.ToString(Days.Count > 16 ? "dd" : Days.Count > 8 ? "dd MMM" : "ddd")</span>
         </div>
     }
 </div>

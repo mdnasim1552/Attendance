@@ -24,13 +24,17 @@ public sealed class TestApp : IDisposable, IDbContextFactory<AttendanceDbContext
         Settings.LoadAsync().GetAwaiter().GetResult();
         Accounts = new AccountService(this, Settings, new MemoryCache(new MemoryCacheOptions()));
         Bridge = new BridgeService(this, Settings);
-        Reports = new ReportService(this, Settings);
+        Access = new AccessService(this);
+        Schedule = new ScheduleService(this);
+        Reports = new ReportService(this, Settings, Access, Schedule);
     }
 
     public FixedTime Clock { get; }
     public SettingsService Settings { get; }
     public AccountService Accounts { get; }
     public BridgeService Bridge { get; }
+    public AccessService Access { get; }
+    public ScheduleService Schedule { get; }
     public ReportService Reports { get; }
 
     public AttendanceDbContext CreateDbContext() => new(_options);
@@ -232,6 +236,122 @@ public class BridgeTests
         app.Clock.Now = app.Clock.Now.AddMinutes(10);
         Assert.StartsWith("The Attendance Bridge last reported", BridgeHealth.Problem(await app.Bridge.GetStateAsync(), app.Settings.Now));
         Assert.StartsWith("The Attendance Bridge has not connected", BridgeHealth.Problem(null, app.Settings.Now));
+    }
+
+    [Fact]
+    public async Task A_staff_member_sees_the_people_chosen_for_them()
+    {
+        using var app = new TestApp();
+        await app.StaffAsync(("1", "Yasin"), ("2", "Sujon"), ("3", "Mitu"));
+        await app.PunchAsync(("1", Day.AddHours(9)), ("2", Day.AddHours(10)), ("3", Day.AddHours(11)));
+        var (yasin, sujon, mitu) = (await app.UserIdAsync("M00001"), await app.UserIdAsync("M00002"), await app.UserIdAsync("M00003"));
+        var staff = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, yasin.ToString()), new Claim(ClaimTypes.Role, Roles.Staff)], "test"));
+        Task<List<MemberDay>> ReportAsync(int? member = null) => app.Reports.GetDailyReportAsync(app.Reports.ViewerFor(staff), Day, Day, member);
+
+        // Yasin may see Sujon (and himself), not Mitu. Himself and unknown people in the list are ignored.
+        Assert.Null(await app.Access.SaveAsync(yasin, false, [sujon, yasin, 9999]));
+        Assert.Equal([sujon], app.Access.For(yasin).People);
+        Assert.Equal([yasin, sujon], (await ReportAsync()).Select(d => d.UserId));
+        Assert.Equal(sujon, Assert.Single(await ReportAsync(sujon)).UserId);
+        Assert.Equal(yasin, Assert.Single(await ReportAsync(mitu)).UserId); // not allowed: his own
+        Assert.Equal(2, (await app.Reports.GetMemberChoicesAsync(app.Reports.ViewerFor(staff))).Count);
+        Assert.Equal(2, (await app.Reports.GetVisitsAsync(app.Reports.ViewerFor(staff), Day, Day)).Count);
+
+        // Kept after a restart.
+        var restarted = new AccessService(app);
+        await restarted.LoadAsync();
+        Assert.Equal([sujon], restarted.For(yasin).People);
+
+        // Everyone, then back to only his own.
+        Assert.Null(await app.Access.SaveAsync(yasin, true, []));
+        Assert.Equal(3, (await ReportAsync()).Count);
+        Assert.Null(await app.Access.SaveAsync(yasin, false, []));
+        Assert.Equal(yasin, Assert.Single(await ReportAsync()).UserId);
+        Assert.Empty(app.Access.All);
+        using var db = app.CreateDbContext();
+        Assert.False(db.Settings.Any(s => s.Key.StartsWith("Access:")));
+
+        Assert.NotNull(await app.Access.SaveAsync(9999, true, [])); // not a staff member
+    }
+
+    [Fact]
+    public async Task Late_entry_and_early_leave_follow_each_persons_working_time()
+    {
+        using var app = new TestApp(); // "now" is 10 Dec 10:00, the day after Day
+        await app.StaffAsync(("1", "Yasin"), ("2", "Sujon"), ("3", "Mitu"));
+        var (yasin, sujon, mitu) = (await app.UserIdAsync("M00001"), await app.UserIdAsync("M00002"), await app.UserIdAsync("M00003"));
+        var (yesterday, today) = (Day, Day.AddDays(1));
+        await app.PunchAsync(
+            ("1", yesterday.AddHours(8).AddMinutes(20)), ("1", yesterday.AddHours(16).AddMinutes(5)),   // 8-4: 20 min late
+            ("2", yesterday.AddHours(8).AddMinutes(50)), ("2", yesterday.AddHours(15).AddMinutes(30)),  // 9-4: on time in, 30 min early
+            ("3", yesterday.AddHours(12).AddMinutes(10)), ("3", yesterday.AddHours(16)),                // half day 12-4: 10 min late
+            ("1", today.AddHours(8)), ("1", today.AddHours(9).AddMinutes(30)),                              // today, went out at 9:30
+            ("2", today.AddHours(9).AddMinutes(40)));                                                     // today, late, still inside
+        var admin = new Viewer(0, true, true);
+
+        Assert.Equal("08:00-16:00", app.Schedule.UsualFor(sujon, today).Key); // until chosen: the first full day
+        Assert.Null(await app.Schedule.SetUsualAsync([sujon], "09:00-16:00", yesterday));
+        Assert.NotNull(await app.Schedule.SetUsualAsync([sujon], "12:00-16:00", yesterday)); // a half day is not a usual time
+        Assert.NotNull(await app.Schedule.SetUsualAsync([], "09:00-16:00", yesterday));
+        Assert.Null(await app.Schedule.SetHalfDayAsync([mitu], yesterday, "12:00-16:00"));
+        Assert.NotNull(await app.Schedule.SetHalfDayAsync([mitu], yesterday, "08:00-16:00"));
+
+        var days = await app.Reports.GetPunctualityAsync(admin, yesterday, today);
+        DayPunctuality Of(int user, DateTime day) => days.Single(d => d.Day.UserId == user && d.Day.Day == day);
+        Assert.Equal((TimeSpan.FromMinutes(20), TimeSpan.Zero), (Of(yasin, yesterday).Late, Of(yasin, yesterday).Early));
+        Assert.Equal((TimeSpan.Zero, TimeSpan.FromMinutes(30)), (Of(sujon, yesterday).Late, Of(sujon, yesterday).Early));
+        Assert.Equal((TimeSpan.FromMinutes(10), TimeSpan.Zero, true), (Of(mitu, yesterday).Late, Of(mitu, yesterday).Early, Of(mitu, yesterday).Time.HalfDay));
+        Assert.Equal((TimeSpan.Zero, (TimeSpan?)null), (Of(yasin, today).Late, Of(yasin, today).Early));   // may still come back today
+        Assert.Equal((TimeSpan.FromMinutes(40), (TimeSpan?)null), (Of(sujon, today).Late, Of(sujon, today).Early));
+        Assert.True(Of(yasin, yesterday).IsLate && !Of(yasin, yesterday).OnTime && !Of(sujon, yesterday).IsLate && Of(sujon, yesterday).LeftEarly);
+
+        var summary = ReportService.SummarizePunctuality(days).Single(s => s.UserId == sujon);
+        Assert.Equal((2, 1, TimeSpan.FromMinutes(40), 1, TimeSpan.FromMinutes(30), 0), (summary.Days, summary.LateDays, summary.LateTotal, summary.EarlyDays, summary.EarlyTotal, summary.OnTimeDays));
+
+        // 20 minutes allowed: Yasin and Mitu were on time yesterday; Sujon still left 30 minutes early.
+        Assert.Null(await app.Schedule.SaveSettingsAsync(app.Schedule.Current with { GraceMinutes = 20 }));
+        days = await app.Reports.GetPunctualityAsync(admin, yesterday, yesterday);
+        Assert.True(Of(yasin, yesterday).OnTime && Of(mitu, yesterday).OnTime && Of(sujon, yesterday).LeftEarly);
+
+        // Kept after a restart; removing the half day gives the usual time back.
+        var restarted = new ScheduleService(app);
+        await restarted.LoadAsync();
+        Assert.Equal(("09:00-16:00", 20, true), (restarted.UsualFor(sujon, today).Key, restarted.Current.GraceMinutes, restarted.Current.StaffSetOwn));
+        Assert.Equal((mitu, yesterday, "12:00-16:00"), Assert.Single(await restarted.GetHalfDaysAsync(yesterday, today)) is var h ? (h.UserId, h.Day, h.Time.Key) : default);
+        Assert.Null(await app.Schedule.SetHalfDayAsync([mitu], yesterday, null));
+        Assert.Empty(await app.Schedule.GetHalfDaysAsync(yesterday, today));
+
+        // A new usual time counts from its day on: yesterday is still judged by the time Yasin had then (8-4, 20 min late).
+        Assert.Null(await app.Schedule.SaveSettingsAsync(app.Schedule.Current with { GraceMinutes = 0 }));
+        Assert.Null(await app.Schedule.SetUsualAsync([yasin], "09:00-16:00", today));
+        Assert.Equal(("08:00-16:00", "09:00-16:00"), (app.Schedule.UsualFor(yasin, yesterday).Key, app.Schedule.UsualFor(yasin, today).Key));
+        days = await app.Reports.GetPunctualityAsync(admin, yesterday, today);
+        Assert.Equal((TimeSpan.FromMinutes(20), "08:00-16:00"), (Of(yasin, yesterday).Late, Of(yasin, yesterday).Time.Key));
+        Assert.Equal("09:00-16:00", Of(yasin, today).Time.Key);
+        // Sujon: 9-4 since yesterday, back to 8-4 from tomorrow; setting it again from today replaces the planned change.
+        Assert.Null(await app.Schedule.SetUsualAsync([sujon], "08:00-16:00", today.AddDays(1)));
+        Assert.Equal(("09:00-16:00", "08:00-16:00"), (app.Schedule.UsualFor(sujon, today).Key, app.Schedule.UsualFor(sujon, today.AddDays(1)).Key));
+        Assert.Null(await app.Schedule.SetUsualAsync([sujon], "09:00-16:00", today));
+        Assert.Equal([yesterday], app.Schedule.UsualChanges(sujon).Select(c => c.From)); // same hours as before: no new entry
+        restarted = new ScheduleService(app);
+        await restarted.LoadAsync();
+        Assert.Equal([today], restarted.UsualChanges(yasin).Select(c => c.From));
+        Assert.Equal("08:00-16:00", restarted.UsualFor(yasin, yesterday).Key);
+
+        // Left out of Late / early: their days are not in the report; kept after a restart; and back in.
+        Assert.Null(await app.Schedule.SetExemptAsync([sujon, mitu], true));
+        Assert.All(await app.Reports.GetPunctualityAsync(admin, yesterday, today), d => Assert.Equal(yasin, d.Day.UserId));
+        restarted = new ScheduleService(app);
+        await restarted.LoadAsync();
+        Assert.True(restarted.IsExempt(sujon) && restarted.IsExempt(mitu) && !restarted.IsExempt(yasin));
+        Assert.Null(await app.Schedule.SetExemptAsync([sujon], false));
+        Assert.True(!app.Schedule.IsExempt(sujon) && app.Schedule.IsExempt(mitu));
+        Assert.Contains(await app.Reports.GetPunctualityAsync(admin, yesterday, today), d => d.Day.UserId == sujon);
+
+        // The list: needs a full day; times are kept in order without doubles.
+        Assert.NotNull(await app.Schedule.SaveSettingsAsync(app.Schedule.Current with { Times = [new(new(8, 0), new(12, 0), true)] }));
+        Assert.Null(await app.Schedule.SaveSettingsAsync(app.Schedule.Current with { Times = [new(new(10, 0), new(18, 0)), new(new(8, 0), new(16, 0)), new(new(8, 0), new(16, 0))] }));
+        Assert.Equal(["08:00-16:00", "10:00-18:00"], app.Schedule.Current.Times.Select(t => t.Key));
     }
 
     [Fact]

@@ -8,7 +8,7 @@ namespace Attendance.Web.Services;
 /// <summary>What the super admin sets on Settings.</summary>
 public sealed record AppSettings(string OfficeName, string TimeZoneId, bool MembersSeeEveryone)
 {
-    public static AppSettings Default { get; } = new("My Office", "Asia/Dhaka", false);
+    public static AppSettings Default { get; } = new("NEXUS / HDC Dhaka office", "Asia/Dhaka", false);
 }
 
 /// <summary>The key the Attendance Bridge uses to send attendance (only its hash is stored).</summary>

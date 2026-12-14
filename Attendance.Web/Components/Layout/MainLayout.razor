@@ -1,41 +1,105 @@
 @inherits LayoutComponentBase
 @inject SettingsService Settings
 
-@* Top bar that wraps on phones: office name, the pages this user may open, their name and Sign out. *@
+@* Sidebar with the pages this user may open; top bar with Settings, the theme menu and the user's menu. *@
 
-<header class="topbar">
-    <a class="brand" href="">@Settings.Current.OfficeName <span>Attendance</span></a>
-    <AuthorizeView>
-        <Authorized>
-            @if (context.User.FindFirst(AccountService.PasswordClaim)?.Value == AccountService.PasswordSet)
-            {
-                <nav class="topnav">
-                    <NavLink href="" Match="NavLinkMatch.All">Dashboard</NavLink>
-                    <NavLink href="visits">Visits</NavLink>
-                    <NavLink href="report">Report</NavLink>
+<input type="checkbox" id="nav-toggle" class="nav-toggle" aria-hidden="true" tabindex="-1" />
+
+<div class="app">
+    <aside class="sidebar">
+        <a class="brand" href="">
+            <CompanyLogo Height="20" />
+            <span class="brand-name">@CompanyLogo.OfficeLine(Settings.Current.OfficeName)</span>
+        </a>
+        <AuthorizeView>
+            <Authorized>
+                <nav class="side-nav">
+                    <div class="nav-section">Workspace</div>
+                    <NavLink href="" Match="NavLinkMatch.All"><Icon Name="dashboard" /><span>Dashboard</span></NavLink>
+                    <NavLink href="visits"><Icon Name="clock" /><span>Attendance</span></NavLink>
+                    <NavLink href="report"><Icon Name="chart" /><span>Reports</span></NavLink>
+                    <NavLink href="late-early"><Icon Name="timer" /><span>Late / early</span></NavLink>
                     <AuthorizeView Roles="@Roles.SuperAdmin" Context="admin">
-                        <NavLink href="admin/users">Users</NavLink>
-                        <NavLink href="admin/settings">Settings</NavLink>
+                        <div class="nav-section">Administration</div>
+                        <NavLink href="admin/users"><Icon Name="users" /><span>People</span></NavLink>
+                        <NavLink href="admin/settings"><Icon Name="settings" /><span>Settings</span></NavLink>
                     </AuthorizeView>
+                    <div class="nav-section">Account</div>
+                    <AuthorizeView Roles="@Roles.Staff" Context="staff">
+                        <NavLink href="my-time"><Icon Name="calendar" /><span>My working time</span></NavLink>
+                    </AuthorizeView>
+                    <a href="change-password"><Icon Name="key" /><span>Change password</span></a>
                 </nav>
-            }
-            <div class="topuser">
-                <a href="change-password" title="Change password">@context.User.Identity?.Name</a>
-                <form method="post" action="logout">
-                    <AntiforgeryToken />
-                    <button type="submit" class="btn btn-sm btn-outline-light">Sign out</button>
-                </form>
-            </div>
-        </Authorized>
-    </AuthorizeView>
-</header>
+            </Authorized>
+        </AuthorizeView>
+    </aside>
+    <label class="nav-backdrop" for="nav-toggle"></label>
 
-<main class="content">
-    @Body
-</main>
+    <div class="main">
+        <header class="topbar">
+            <label class="icon-btn nav-open" for="nav-toggle" title="Menu"><Icon Name="menu" /></label>
+            <div class="topbar-actions">
+                <AuthorizeView Roles="@Roles.SuperAdmin">
+                    <a class="pill-btn" href="admin/settings"><Icon Name="settings" Size="16" /><span>Settings</span></a>
+                </AuthorizeView>
+                <details class="user-menu theme-menu">
+                    <summary class="icon-btn" title="Theme"><Icon Name="palette" /></summary>
+                    <div class="menu">
+                        <div class="menu-head">Light themes</div>
+                        @foreach (var (key, name) in LightThemes)
+                        {
+                            <button type="button" data-set="@key" onclick="attendanceTheme.set('@key')"><span class="swatch" data-theme="@key"></span>@name</button>
+                        }
+                        <hr />
+                        <div class="menu-head">Dark themes</div>
+                        @foreach (var (key, name) in DarkThemes)
+                        {
+                            <button type="button" data-set="@key" onclick="attendanceTheme.set('@key')"><span class="swatch" data-theme="@key"></span>@name</button>
+                        }
+                    </div>
+                </details>
+                <AuthorizeView>
+                    <Authorized>
+                        @{ var name = context.User.Identity?.Name ?? ""; }
+                        <details class="user-menu">
+                            <summary title="@name"><Avatar Name="@name" /></summary>
+                            <div class="menu">
+                                <div class="menu-head">
+                                    @name · @(context.User.IsInRole(Roles.SuperAdmin) ? "Super admin" : context.User.FindFirst("login")?.Value)
+                                </div>
+                                <a href="change-password"><Icon Name="key" Size="16" />Change password</a>
+                                <AuthorizeView Roles="@Roles.SuperAdmin" Context="admin">
+                                    <a href="admin/settings"><Icon Name="settings" Size="16" />Settings</a>
+                                </AuthorizeView>
+                                <hr />
+                                <form method="post" action="logout">
+                                    <AntiforgeryToken />
+                                    <button type="submit"><Icon Name="logout" Size="16" />Sign out</button>
+                                </form>
+                            </div>
+                        </details>
+                    </Authorized>
+                </AuthorizeView>
+            </div>
+        </header>
+
+        <main class="content">
+            @Body
+        </main>
+    </div>
+</div>
 
 <div id="blazor-error-ui" data-nosnippet>
     Something went wrong.
     <a href="." class="reload">Reload</a>
     <span class="dismiss">🗙</span>
 </div>
+
+@code {
+    // The themes of app.css (one [data-theme=…] block each) and app.js; kept on the device, not in the account.
+    private static readonly (string Key, string Name)[] LightThemes =
+        [("light", "Teal"), ("ocean", "Ocean"), ("crimson", "Crimson"), ("violet", "Violet"), ("sand", "Sand")];
+
+    private static readonly (string Key, string Name)[] DarkThemes =
+        [("dark", "Dark teal"), ("dark-midnight", "Midnight"), ("dark-graphite", "Graphite")];
+}

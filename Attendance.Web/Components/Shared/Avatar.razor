@@ -1,0 +1,28 @@
+@* A person's initials in a coloured circle; the colour always stays the same for the same name. *@
+
+<span class="avatar av-@Colour @(Large ? "lg" : "")" aria-hidden="true">@Initials</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = "";
+
+    [Parameter]
+    public bool Large { get; set; }
+
+    private string Initials
+    {
+        get
+        {
+            var words = Name.Split([' ', '.', '_', '-'], StringSplitOptions.RemoveEmptyEntries);
+            var letters = words.Length switch
+            {
+                0 => "?",
+                1 => words[0][..Math.Min(2, words[0].Length)],
+                _ => $"{words[0][0]}{words[^1][0]}"
+            };
+            return letters.ToUpperInvariant();
+        }
+    }
+
+    private int Colour => Name.Aggregate(0, (sum, c) => (sum * 31 + c) % 9973) % 6;
+}
