@@ -7,3 +7,4 @@ obj/
 
 # This PC's own settings (keys, passwords): never commit.
 appsettings.Local.json
+/publish/bridge

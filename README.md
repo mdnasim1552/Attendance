@@ -10,7 +10,7 @@ Everyone can sign in to a website from anywhere to see their attendance and repo
 ```
 
 - **Attendance.Web**: the website. It handles sign-in, the dashboard, visits, reports with Excel export, users and settings.
-- **Attendance.Bridge**: a small Windows service on any office PC that is always on.
+- **Attendance.Bridge**: a small Windows service on **one** office PC, best one that is always on (see [One bridge, on one PC](#one-bridge-on-one-pc)).
   - The machine sends its punches to it over the office network.
   - It keeps them in `App_Data\bridge.db` and sends them out to the website.
   - Nothing on the office network is opened to the internet.
@@ -65,14 +65,23 @@ dotnet publish Attendance.Web -c Release -o publish\web
 
 ## 2. Install the bridge on an office PC
 
-Pick a PC that is always on and on the same network as the machine. Give it a fixed IP address, e.g. `192.168.0.61`.
+Pick one PC on the same network as the machine, best one that is always on. Give it an IP address that never changes (a fixed IP on the PC, or a reserved address in the router), e.g. `192.168.0.61`.
+
+**Make the program (the exe).** On the PC that has the source code, in the solution's folder:
 
 ```powershell
 dotnet publish Attendance.Bridge -c Release -r win-x64 --self-contained -o publish\bridge
 ```
 
+- This makes the folder `publish\bridge`, with `Attendance.Bridge.exe` in it.
+- `--self-contained` puts .NET into that folder, so the office PC needs nothing installed.
+- The exe needs the files next to it. Always copy the **whole folder**, not only the exe.
+- `appsettings.json` in that folder is a copy of the project's file, so it holds the developer PC's values. `appsettings.Local.json` is not copied. Set the values in step 2 before starting the bridge.
+
+**Install it.**
+
 1. Copy `publish\bridge` to the PC, e.g. `C:\AttendanceBridge`.
-2. Edit `C:\AttendanceBridge\appsettings.json`:
+2. Edit `C:\AttendanceBridge\appsettings.json`. `ServerUrl` and `ApiKey` are the website's; `MachineSerial` may stay empty:
    ```json
    "Bridge": {
      "ServerUrl": "https://attendance.myoffice.com",
@@ -92,6 +101,14 @@ dotnet publish Attendance.Bridge -c Release -r win-x64 --self-contained -o publi
    Start-Service AttendanceBridge
    ```
 4. Open `http://localhost:8085/` on that PC. It should say **Working.**
+
+**These steps are done once.** Windows keeps the firewall rule, and the service starts by itself every time the PC turns on (`-StartupType Automatic`), before anyone signs in. To check after a restart: `Get-Service AttendanceBridge` should show `Running`.
+
+**"The specified service already exists".** `New-Service` was run a second time. The service is already there: go on with the next command.
+
+**The port** must be the same number in three places: `Port` in `appsettings.json`, the firewall rule (`-LocalPort`), and the machine's Cloud Server setting. This guide uses 8085.
+
+**Try it without installing.** Double-click `Attendance.Bridge.exe`. It runs in a window until you close it. Do not run it this way while the service is running: both would want the same port.
 
 **HTTP or HTTPS.** The bridge answers both on the same port, so the machine's HTTPS setting can be on or off. For HTTPS it uses its own certificate (`App_Data\bridge-https.pfx`, made on the first start, valid 10 years). Machines do not check certificates, so nothing else is needed.
 
@@ -116,6 +133,34 @@ Then, on the website's Settings:
 
 Many machines keep only a few days of punches if other software downloads and clears them.
 Only one program can receive the machine's push. If the gym software or ZK software is set as the machine's Cloud Server, change that setting to the bridge.
+
+## One bridge, on one PC
+
+**How they talk.** The machine starts every conversation. It calls the one IP address and port in its Cloud Server setting, and nowhere else. The bridge only listens and answers: it never calls the machine and does not know the machine's IP.
+
+- Being on the same router is not enough. The machine does not search the network for a bridge; it must be pointed at the bridge PC's IP.
+- A bridge on any other PC gets nothing, and it cannot fetch the data itself.
+
+**Install it on one PC only.** Do not install it on several PCs with the same key:
+
+- Only the PC the machine points at receives anything.
+- The website keeps one bridge status, so its status would flip between the PCs.
+- An idle bridge can take an **Ask the machine** request and never carry it out.
+- The saved fingerprints of a blocked person are only on the PC that did the block.
+
+**When the bridge PC is off.** Punches are delayed, not lost:
+
+- The machine keeps its punches in its own memory. When the machine and the bridge connect again, the bridge asks for the punches it holds, and the website ignores the ones it already has.
+- If a punch is still missing, use **Settings › Get punches** for those days.
+- **Block on machine**, **Unblock on machine** and **Ask the machine** wait until the PC is on.
+
+**Moving the bridge to another PC.**
+
+1. Unblock everyone who is blocked on the machine, or plan to copy `App_Data\bridge.db` to the new PC. That file holds their saved fingerprints.
+2. On the old PC: `Stop-Service AttendanceBridge`, then `sc.exe delete AttendanceBridge`.
+3. Install the bridge on the new PC as in [section 2](#2-install-the-bridge-on-an-office-pc), with the same `ServerUrl`, `ApiKey` and `Port`. Copy `App_Data\bridge.db` into its folder before starting the service, if you kept it.
+4. On the machine, change the Cloud Server address to the new PC's IP. (Not needed if the new PC takes over the old PC's IP.)
+5. Check the website's **Settings › Bridge and machine status**: it should say *connected* within a minute.
 
 ## Blocking someone
 
@@ -142,7 +187,22 @@ Good to know:
 
 ## Changing settings later
 
+The bridge reads `appsettings.json` only when it starts. After any change to that file, run `Restart-Service AttendanceBridge` in PowerShell as administrator. Punches waiting to be sent and saved fingerprints are in `App_Data\bridge.db`, so a restart loses nothing.
+
 - **New key**: Settings › Make a new key. Put it in the bridge's `appsettings.json`, then `Restart-Service AttendanceBridge`.
+- **New website address**: change `ServerUrl` in the bridge's `appsettings.json`, then `Restart-Service AttendanceBridge`. Settings › Bridge and machine status should say *connected* again.
+- **Machine serial**: `MachineSerial` empty accepts any machine. With a serial number, only that machine is accepted. Restart the service after changing it.
+- **New port** (here 9000): the bridge, the firewall and the machine must all get the new number.
+  1. Set `"Port": 9000` in the bridge's `appsettings.json`.
+  2. Change the firewall rule, in PowerShell as administrator:
+     ```powershell
+     Set-NetFirewallRule -DisplayName "Attendance Bridge" -LocalPort 9000
+     ```
+     If it finds no rule, make one with the `New-NetFirewallRule` command from section 2 and the new port.
+  3. `Restart-Service AttendanceBridge`, then open `http://localhost:9000/` on that PC. It should say **Working.**
+  4. On the machine, change the port in **Comm. › Cloud Server Setting** and restart the machine.
+
+  Until step 4 is done the machine calls the old port and nothing arrives. The punches made meanwhile stay in the machine and come through once it connects on the new port.
 - **Bridge problems**: open the bridge's page at `http://localhost:8085/`. Warnings and errors also go to Windows Event Viewer › Windows Logs › Application, source *Attendance.Bridge*.
 - **Remove the bridge**: `Stop-Service AttendanceBridge`, then `sc.exe delete AttendanceBridge`.
 
