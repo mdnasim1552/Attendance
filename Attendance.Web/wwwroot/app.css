@@ -1221,6 +1221,13 @@ code {
     margin: 0;
 }
 
+/* What the person has now, at the right of their line (under the name on a phone). */
+.choice-info {
+    margin-left: auto;
+    text-align: right;
+    white-space: nowrap;
+}
+
 /* Unticked boxes and radio buttons need a border that can be seen. */
 .form-check-input:not(:checked) {
     border-color: var(--bar);
@@ -1392,6 +1399,340 @@ a.tab {
     border-top: 0;
 }
 
+/* ---------- Icon buttons in a table row ----------
+   A square button with just an icon. Its text (.btn-label) is still there for screen readers, and is shown beside
+   the icon where there is room (People as cards). */
+.btn-icon {
+    --bs-btn-padding-x: 0;
+    --bs-btn-padding-y: 0;
+    position: relative;
+    flex: none;
+    width: 32px;
+    height: 32px;
+}
+
+.btn-icon .btn-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+}
+
+.row-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.35rem;
+    min-height: 32px;
+    white-space: nowrap;
+}
+
+.row-actions .btn-cancel {
+    --bs-btn-padding-x: 0.3rem;
+}
+
+.cell-note {
+    max-width: 22rem;
+    white-space: normal;
+}
+
+/* ---------- Tables that fold into cards ----------
+   A table while it fits. When the space for it gets narrow (a phone, a tablet, or a small window beside the menu),
+   each row becomes a card: its main cell on top, the other cells as labelled facts (data-label is the heading),
+   the actions at the bottom with their text. It follows the space the table really has (a container query), not
+   the window.
+
+       <div class="table-responsive fold" style="--fold-below: 540">
+           <table class="table fold-table"> … <td class="cell-main">, <td data-label="Check in">, <td class="cell-actions">
+
+   --fold-below is the width in pixels under which the table folds: about the narrowest the table can be.
+   How it works: the query below is written in em, and in a container query an em is the container's own font
+   size, so the font size set here is what moves the limit (32em = --fold-below pixels). The table sets its own
+   font size, so nothing is drawn in this one. */
+.fold {
+    --fold-below: 672;
+    container: fold / inline-size;
+    font-size: calc(var(--fold-below) * 1px / 32);
+}
+
+/* A long list scrolls inside its card, under a heading that stays (as a table only). */
+.table-scroll {
+    max-height: 65vh;
+}
+
+/* For tables with many columns. */
+.fold-tight > :not(caption) > * > * {
+    padding-left: 0.6rem;
+    padding-right: 0.6rem;
+}
+
+@container fold (max-width: 32em) {
+    .table-scroll {
+        max-height: none;
+        overflow: visible;
+    }
+
+    .fold-table, .fold-table > tbody > tr > td {
+        display: block;
+    }
+
+    .fold-table > thead {
+        display: none;
+    }
+
+    .fold-table > tbody {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(17.5rem, 100%), 1fr));
+        gap: 0.75rem;
+    }
+
+    /* A card: as many facts side by side as fit (two on a phone; three with fold-compact, for short values). */
+    .fold-table > tbody > tr {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(var(--fact, 6.5rem), 1fr));
+        align-content: start;
+        gap: 0.7rem 1rem;
+        padding: 0.9rem 1rem;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--surface);
+    }
+
+    .fold-compact > tbody > tr {
+        --fact: 4.7rem;
+    }
+
+    .fold-table > tbody > tr:hover {
+        border-color: var(--border-strong);
+    }
+
+    .fold-table > tbody > tr > td {
+        min-width: 0;
+        padding: 0;
+        border: 0;
+        box-shadow: none;
+        text-align: left !important;
+        white-space: normal !important;
+    }
+
+    .fold-table td[data-label]:not(.cell-main, .cell-line)::before {
+        content: attr(data-label);
+        display: block;
+        margin-bottom: 0.1rem;
+        color: var(--muted);
+        font-size: 0.72rem;
+        font-weight: 500;
+    }
+
+    .fold-table .cell-main, .fold-table .cell-line, .fold-table .cell-status, .fold-table .cell-wide, .fold-table .cell-actions {
+        grid-column: 1 / -1;
+    }
+
+    /* The main cell (a person, or the date), then a line under it (the date of a person's day) and the status pills,
+       the facts, the wide cells, the actions. */
+    .fold-table .cell-main {
+        order: -2;
+        font-weight: 600;
+    }
+
+    .fold-table .cell-main .person-sub {
+        font-weight: 400;
+    }
+
+    .fold-table .cell-line {
+        order: -1;
+        margin-top: -0.25rem;
+        color: var(--muted);
+    }
+
+    .fold-table .cell-status {
+        order: -1;
+    }
+
+    .fold-table .cell-status:not(:has(.badge-soft)), .fold-table .cell-actions:not(:has(.btn)) {
+        display: none;
+    }
+
+    /* status-corner: a table whose status is one short pill shows it in the card's corner, beside the name. */
+    .fold-table.status-corner > tbody > tr {
+        position: relative;
+    }
+
+    .fold-table.status-corner .cell-main, .fold-table.status-corner .cell-status {
+        display: flex;
+        align-items: center;
+        min-height: 34px;
+    }
+
+    .fold-table.status-corner .cell-main {
+        padding-right: 6.5rem;
+    }
+
+    .fold-table.status-corner .cell-status {
+        position: absolute;
+        top: 0.9rem;
+        right: 1rem;
+    }
+
+    .fold-table .cell-wide {
+        order: 1;
+    }
+
+    .fold-table .cell-actions {
+        order: 2;
+        padding-top: 0.75rem;
+        border-top: 1px dashed var(--border);
+    }
+
+    .fold-table .row-actions {
+        justify-content: flex-start;
+        flex-wrap: wrap;
+        white-space: normal;
+    }
+
+    .fold-table .btn-icon {
+        --bs-btn-padding-x: 0.65rem;
+        --bs-btn-padding-y: 0.28rem;
+        width: auto;
+        height: auto;
+    }
+
+    .fold-table .btn-icon .btn-label {
+        position: static;
+        width: auto;
+        height: auto;
+        margin: 0;
+        overflow: visible;
+        clip: auto;
+    }
+
+    .fold-table .cell-note {
+        max-width: none;
+    }
+
+    /* "Nothing here": one dashed card across. */
+    .fold-table > tbody > tr.empty-row {
+        display: block;
+        grid-column: 1 / -1;
+        padding: 0;
+        border-style: dashed;
+    }
+}
+
+/* ---------- Visits per day on a narrow card: thinner gaps, shorter labels ---------- */
+.chart-box {
+    container: chart / inline-size;
+}
+
+/* The month after the day number ("01 Dec"). */
+.day-chart .label-more {
+    margin-left: 0.25em;
+}
+
+@container chart (max-width: 480px) {
+    .day-chart {
+        gap: 3px;
+    }
+
+    .day-chart .label-more {
+        display: none;
+    }
+
+    /* A month of bars: a label every fifth day, and the number only on today's bar. */
+    .day-chart.many .day:not(:nth-last-child(5n + 1)) .label {
+        visibility: hidden;
+    }
+
+    .day-chart.many .day:not(.today) .amount {
+        visibility: hidden;
+    }
+
+    .day-chart .day.today .amount {
+        padding: 1px 4px;
+    }
+}
+
+/* ---------- Phones ---------- */
+@media (max-width: 575.98px) {
+    .page-title {
+        font-size: 1.6rem;
+    }
+
+    /* Number cards two by two; an odd last one takes the whole line. */
+    .tiles {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.6rem;
+    }
+
+    .tiles > :last-child:nth-child(odd) {
+        grid-column: 1 / -1;
+    }
+
+    .stat {
+        padding: 0.8rem 0.85rem;
+    }
+
+    .stat-head {
+        gap: 0.45rem;
+        font-size: 0.78rem;
+    }
+
+    .stat-icon {
+        width: 28px;
+        height: 28px;
+    }
+
+    .stat-value {
+        font-size: 1.45rem;
+    }
+
+    .card-body {
+        padding: 1rem;
+    }
+
+    /* Filters: the fields share the line and fill it; a wide one takes its own. */
+    .filters .field, .filters .field.time {
+        flex: 1 1 8rem;
+        width: auto;
+        min-width: 0;
+    }
+
+    .filters .field.wide {
+        flex-basis: 100%;
+    }
+
+    .setting-control .field {
+        flex: 1 1 8rem;
+        width: auto;
+        min-width: 0;
+    }
+
+    /* A person to tick: what they have now goes under the name, in line with it. */
+    .choice-person {
+        flex-wrap: wrap;
+        row-gap: 0.1rem;
+    }
+
+    .choice-info {
+        flex-basis: 100%;
+        margin-left: 0;
+        padding-left: calc(1em + 34px + 1.5rem);
+        text-align: left;
+        white-space: normal;
+        font-size: 0.82rem;
+    }
+
+    .account-card {
+        padding: 1.5rem 1.25rem;
+    }
+
+    .dialog {
+        padding: 1.15rem;
+    }
+}
 @media (max-width: 767.98px) {
     .setting, .setting.narrow {
         grid-template-columns: minmax(0, 1fr);

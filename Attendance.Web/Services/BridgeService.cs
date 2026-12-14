@@ -18,12 +18,49 @@ public sealed record BridgePunches(List<BridgePunch> Punches);
 
 public sealed record BridgePunch(string Pin, DateTime Time);
 
-/// <summary>POST /api/bridge/status, every 30 seconds: how the bridge and the machine are doing.</summary>
+/// <summary>
+/// POST /api/bridge/status, every 30 seconds: how the bridge and the machine are doing.
+/// <paramref name="Blocks"/> is who is blocked on the machine or on the way there or back (null from a bridge older than 1.1.0).
+/// </summary>
 public sealed record BridgeStatus(string? Version, string? MachineSerial, DateTime? MachineLastContact, int PunchesWaiting,
-    string? LastError);
+    string? LastError, List<BridgeBlock>? Blocks = null);
 
-/// <summary>The answer to a status post: what the super admin asked the machine for, if anything.</summary>
-public sealed record BridgeRequests(bool GetUsers, DateTime? PunchesFrom, DateTime? PunchesTo);
+/// <summary>One person's block on the machine as the bridge reports it. Their fingerprints stay on the bridge's PC.</summary>
+/// <param name="State">Saving, Removing, Blocked, Failed, Restoring or UnblockFailed (see <see cref="MachineBlockStates"/>).</param>
+/// <param name="Saved">How many fingerprint / face records the bridge keeps to put back.</param>
+public sealed record BridgeBlock(string Pin, string State, int Saved, string? Error);
+
+/// <summary>
+/// The answer to a status post: what the super admin asked the machine for, if anything, and
+/// <paramref name="Blocked"/>: the machine numbers of everyone who should be blocked on the machine now (always the
+/// whole list, so nothing depends on one answer arriving). <paramref name="BlocksRetry"/> changes on "Try again".
+/// </summary>
+public sealed record BridgeRequests(bool GetUsers, DateTime? PunchesFrom, DateTime? PunchesTo, List<string>? Blocked = null, long? BlocksRetry = null);
+
+public static class MachineBlockStates
+{
+    public const string Saving = "Saving", Removing = "Removing", Blocked = "Blocked", Failed = "Failed",
+        Restoring = "Restoring", UnblockFailed = "UnblockFailed";
+}
+
+/// <summary>Who the super admin blocked on the machine (People page), and the number that changes on "Try again".</summary>
+public sealed record MachineBlockList(List<int> Users, long? Retry);
+
+/// <summary>
+/// One person's block on the machine for the People page: whether the super admin wants them blocked, and what
+/// the bridge last reported (null: nothing yet).
+/// </summary>
+public sealed record MachineBlockRow(bool Wanted, string? State, int Saved, string? Error)
+{
+    /// <summary>The machine refuses them.</summary>
+    public bool IsBlocked => Wanted && State == MachineBlockStates.Blocked;
+
+    /// <summary>Could not be blocked, or could not be put back: the super admin can try again.</summary>
+    public bool IsFailed => Wanted ? State == MachineBlockStates.Failed : State == MachineBlockStates.UnblockFailed;
+
+    /// <summary>On the way: waiting for the bridge, or the bridge is working on it.</summary>
+    public bool InProgress => !IsBlocked && !IsFailed;
+}
 
 public sealed record UsersResult(int Added, int Renamed);
 
@@ -51,6 +88,7 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
 
     private const string StateKey = "BridgeState";
     private const string RequestsKey = "BridgeRequests";
+    private const string BlocksKey = "MachineBlocks";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public async Task<UsersResult> ReceiveUsersAsync(BridgeUsers request, string? fromAddress)
@@ -189,7 +227,77 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         if (pending is not null)
             db.Settings.Remove((await db.Settings.FindAsync(RequestsKey))!);
         await db.SaveChangesAsync();
-        return pending is null ? new BridgeRequests(false, null, null) : new BridgeRequests(pending.GetUsers, pending.PunchesFrom, pending.PunchesTo);
+
+        var blocks = await ReadAsync<MachineBlockList>(db, BlocksKey);
+        var ids = blocks?.Users ?? [];
+        var pins = ids.Count == 0 ? new List<string>() : await db.Users.Where(u => ids.Contains(u.Id) && u.Role == Roles.Staff && u.Pin != null)
+            .OrderBy(u => u.Id).Select(u => u.Pin!).ToListAsync();
+        return new BridgeRequests(pending?.GetUsers ?? false, pending?.PunchesFrom, pending?.PunchesTo, pins, blocks?.Retry);
+    }
+
+    // ---------- Blocking people on the machine ----------
+
+    /// <summary>
+    /// Blocks a staff member on the machine, or lets them use it again. The bridge does the work at its next report
+    /// (within a minute): it saves their fingerprint and face on its PC, then removes them from the machine; to
+    /// unblock, it puts them back with what it saved. Returns an error to show, or null when asked.
+    /// </summary>
+    public async Task<string?> SetMachineBlockedAsync(int userId, bool blocked)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);
+        if (user is null)
+            return "User not found.";
+        if (!user.IsStaff || string.IsNullOrEmpty(user.Pin))
+            return "Only staff who are on the machine can be blocked on it.";
+        var list = await ReadAsync<MachineBlockList>(db, BlocksKey) ?? new MachineBlockList([], null);
+        if (blocked)
+        {
+            if (!user.Pin.All(char.IsAsciiLetterOrDigit))
+                return $"Machine number \"{user.Pin}\" has a character the machine's commands cannot carry.";
+            var state = await ReadAsync<BridgeState>(db, StateKey);
+            if (state is null)
+                return "The Attendance Bridge has not connected yet, so nobody can be blocked on the machine.";
+            if (state.Status.Blocks is null)
+                return $"The Attendance Bridge on the office PC is version {state.Status.Version ?? "1.0"}. Install the new bridge (1.1 or later) there to block people on the machine.";
+        }
+        if (list.Users.Contains(userId) == blocked)
+            return null;
+        var users = blocked ? list.Users.Append(userId).ToList() : list.Users.Where(id => id != userId).ToList();
+        await WriteAsync(db, BlocksKey, list with { Users = users });
+        await db.SaveChangesAsync();
+        return null;
+    }
+
+    /// <summary>"Try again": the bridge starts again whatever it could not block or put back.</summary>
+    public async Task RetryMachineBlocksAsync()
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var list = await ReadAsync<MachineBlockList>(db, BlocksKey) ?? new MachineBlockList([], null);
+        await WriteAsync(db, BlocksKey, list with { Retry = settings.Now.Ticks });
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// For the People page: user → their block on the machine, for everyone the super admin wants blocked or the
+    /// bridge still reports (being put back, or failed).
+    /// </summary>
+    public async Task<Dictionary<int, MachineBlockRow>> GetMachineBlocksAsync()
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var wanted = (await ReadAsync<MachineBlockList>(db, BlocksKey))?.Users.ToHashSet() ?? [];
+        var reported = (await ReadAsync<BridgeState>(db, StateKey))?.Status.Blocks ?? [];
+        if (wanted.Count == 0 && reported.Count == 0)
+            return [];
+        var pins = reported.Select(b => b.Pin).ToList();
+        var users = await db.Users.AsNoTracking()
+            .Where(u => u.Role == Roles.Staff && u.Pin != null && (wanted.Contains(u.Id) || pins.Contains(u.Pin)))
+            .Select(u => new { u.Id, u.Pin }).ToListAsync();
+        return users.ToDictionary(u => u.Id, u =>
+        {
+            var report = reported.FirstOrDefault(b => b.Pin == u.Pin);
+            return new MachineBlockRow(wanted.Contains(u.Id), report?.State, report?.Saved ?? 0, report?.Error);
+        });
     }
 
     public async Task<BridgeState?> GetStateAsync()

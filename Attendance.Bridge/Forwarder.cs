@@ -5,8 +5,12 @@ using Microsoft.Extensions.Options;
 
 namespace Attendance.Bridge;
 
-/// <summary>What the website asked the machine for (answer to a status report).</summary>
-public sealed record WebsiteRequests(bool GetUsers, DateTime? PunchesFrom, DateTime? PunchesTo);
+/// <summary>
+/// What the website asked the machine for (answer to a status report). <paramref name="Blocked"/> is everyone who
+/// should be blocked on the machine now (their machine numbers; null from an older website: nothing changes), and
+/// <paramref name="BlocksRetry"/> changes when the super admin presses "Try again" (see <see cref="MachineBlocking"/>).
+/// </summary>
+public sealed record WebsiteRequests(bool GetUsers, DateTime? PunchesFrom, DateTime? PunchesTo, List<string>? Blocked = null, long? BlocksRetry = null);
 
 /// <summary>
 /// Sends what the machine gave to the Attendance website, over https with the key:
@@ -15,10 +19,12 @@ public sealed record WebsiteRequests(bool GetUsers, DateTime? PunchesFrom, DateT
 /// (POST /api/bridge/punches, <see cref="BatchSize"/> at a time). A punch is marked sent only when the website said OK,
 /// so when the internet is down they wait on this PC and go later;</item>
 /// <item>every <see cref="BridgeOptions.StatusEverySeconds"/>: a status report (POST /api/bridge/status). Its answer
-/// carries "Ask the machine" requests from the website's Settings, which become commands for the machine.</item>
+/// carries "Ask the machine" requests from the website's Settings, which become commands for the machine, and who
+/// should be blocked on the machine. While someone is being blocked or put back, the report goes with every send,
+/// so the website's People page follows along.</item>
 /// </list>
 /// </summary>
-public sealed class Forwarder(LocalStore store, IOptions<BridgeOptions> options, IHttpClientFactory httpFactory, ILogger<Forwarder> logger)
+public sealed class Forwarder(LocalStore store, MachineBlocking blocking, IOptions<BridgeOptions> options, IHttpClientFactory httpFactory, ILogger<Forwarder> logger)
     : BackgroundService
 {
     public const string ClientName = "website";
@@ -40,9 +46,9 @@ public sealed class Forwarder(LocalStore store, IOptions<BridgeOptions> options,
                 if (settings.Problem() is { } problem)
                     throw new BridgeSendException(problem);
                 await SendAsync(store, settings, http, DateTime.Now, stoppingToken);
-                if (DateTime.Now >= nextStatus)
+                if (DateTime.Now >= nextStatus || blocking.HasNews)
                 {
-                    await ReportAsync(store, settings, http, DateTime.Now, stoppingToken);
+                    await ReportAsync(store, blocking, settings, http, DateTime.Now, stoppingToken);
                     nextStatus = DateTime.Now.AddSeconds(settings.StatusEverySeconds);
                 }
                 await store.SetAsync(StateKeys.LastError, null);
@@ -97,7 +103,7 @@ public sealed class Forwarder(LocalStore store, IOptions<BridgeOptions> options,
     }
 
     /// <summary>Reports how things are, and turns the website's requests into commands for the machine.</summary>
-    public static async Task<WebsiteRequests> ReportAsync(LocalStore store, BridgeOptions settings, HttpClient http, DateTime now,
+    public static async Task<WebsiteRequests> ReportAsync(LocalStore store, MachineBlocking blocking, BridgeOptions settings, HttpClient http, DateTime now,
         CancellationToken cancel = default)
     {
         var lastContact = await store.GetAsync(StateKeys.MachineLastContact);
@@ -108,10 +114,13 @@ public sealed class Forwarder(LocalStore store, IOptions<BridgeOptions> options,
             // In UTC: this PC's clock may be set to another time zone than the office; the website converts it.
             machineLastContact = lastContact is null ? (string?)null : LocalStore.ParseTime(lastContact).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"),
             punchesWaiting = await store.CountUnsentPunchesAsync(),
-            lastError = await store.GetAsync(StateKeys.LastError)
+            lastError = await store.GetAsync(StateKeys.LastError),
+            // Who is blocked on the machine, or on the way there or back. Never their fingerprints.
+            blocks = (await blocking.ReportAsync()).Select(b => new { pin = b.Pin, state = b.State, saved = b.Saved, error = b.Error })
         };
         using var response = await PostAsync(http, settings, "/api/bridge/status", status, cancel);
         var requests = await response.Content.ReadFromJsonAsync<WebsiteRequests>(Json, cancel) ?? new WebsiteRequests(false, null, null);
+        await blocking.ApplyAsync(requests.Blocked, requests.BlocksRetry, now);
         if (requests.GetUsers)
         {
             await store.ResendAllUsersAsync();

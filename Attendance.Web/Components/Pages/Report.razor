@@ -3,7 +3,8 @@
 @inject SettingsService Settings
 @inject NavigationManager Nav
 
-@* Each member's days: every check-in and check-out, time inside per visit and per day. Two tabs: by person, day by day. *@
+@* Each member's days: every check-in and check-out, time inside per visit and per day. Two tabs: by person, day by day.
+   Both tables fold into cards on a small screen (app.css, "Tables that fold into cards"). *@
 
 <PageTitle>Reports</PageTitle>
 
@@ -86,8 +87,8 @@ else if (_days.Count > 0)
 
             @if (Showing is null && _tab == ByPerson)
             {
-                <div class="table-responsive">
-                    <table class="table table-hover align-middle mb-0">
+                <div class="table-responsive fold" style="--fold-below: 620">
+                    <table class="table table-hover align-middle mb-0 fold-table fold-compact">
                         <thead>
                             <tr>
                                 <th>Person</th><th class="text-end">Days</th><th class="text-end">Visits</th>
@@ -98,13 +99,18 @@ else if (_days.Count > 0)
                             @foreach (var s in _summary)
                             {
                                 <tr>
-                                    <td><PersonCell Name="@s.Name" Code="@s.Code" /></td>
-                                    <td class="text-end">@s.Days</td>
-                                    <td class="text-end">@s.Visits</td>
-                                    <td class="text-end">@ReportService.FormatDuration(s.Total)</td>
-                                    <td class="text-end">@ReportService.FormatDuration(s.AveragePerDay)</td>
-                                    <td class="text-end">@if (s.Open > 0) { <span class="badge-soft warn">@s.Open</span> } else { <span class="text-muted">0</span> }</td>
-                                    <td class="text-end"><button class="btn btn-sm btn-outline-secondary" @onclick="() => ShowMemberAsync(s.UserId)">Details</button></td>
+                                    <td class="cell-main"><PersonCell Name="@s.Name" Code="@s.Code" /></td>
+                                    <td class="text-end" data-label="Days">@s.Days</td>
+                                    <td class="text-end" data-label="Visits">@s.Visits</td>
+                                    <td class="text-end" data-label="Time inside">@ReportService.FormatDuration(s.Total)</td>
+                                    <td class="text-end" data-label="Avg / day">@ReportService.FormatDuration(s.AveragePerDay)</td>
+                                    <td class="text-end" data-label="No check-out">@if (s.Open > 0) { <span class="badge-soft warn">@s.Open</span> } else { <span class="text-muted">0</span> }</td>
+                                    <td class="cell-actions">
+                                        <div class="row-actions">
+                                            <button class="btn btn-sm btn-icon btn-outline-secondary" title="Details: @s.Name day by day"
+                                                    @onclick="() => ShowMemberAsync(s.UserId)"><Icon Name="list" Size="16" /><span class="btn-label">Details</span></button>
+                                        </div>
+                                    </td>
                                 </tr>
                             }
                         </tbody>
@@ -113,8 +119,9 @@ else if (_days.Count > 0)
             }
             else
             {
-                <div class="table-responsive" style="max-height: 70vh">
-                    <table class="table table-hover align-middle mb-0">
+                <div class="fold" style="--fold-below: 780">
+                <div class="table-responsive table-scroll">
+                    <table class="table table-hover align-middle mb-0 fold-table fold-tight fold-compact">
                         <thead class="sticky-top">
                             <tr>
                                 @if (Showing is null)
@@ -130,17 +137,18 @@ else if (_days.Count > 0)
                                 <tr>
                                     @if (Showing is null)
                                     {
-                                        <td><PersonCell Name="@d.Name" Code="@d.Code" /></td>
+                                        <td class="cell-main"><PersonCell Name="@d.Name" Code="@d.Code" /></td>
                                     }
-                                    <td class="text-nowrap">@d.Day.ToString("ddd, dd-MMM-yyyy")</td>
-                                    <td><Sessions Day="d" /></td>
-                                    <td class="text-nowrap">@d.FirstIn.ToString("h:mm tt")</td>
-                                    <td class="text-nowrap">@(d.LastOut?.ToString("h:mm tt") ?? "—")</td>
-                                    <td class="text-end text-nowrap fw-semibold">@ReportService.FormatDuration(d.Total)</td>
+                                    <td class="text-nowrap @(Showing is null ? "cell-line" : "cell-main")" data-label="Date">@d.Day.ToString("ddd, dd-MMM-yyyy")</td>
+                                    <td class="cell-wide"><Sessions Day="d" /></td>
+                                    <td class="text-nowrap" data-label="First in">@d.FirstIn.ToString("h:mm tt")</td>
+                                    <td class="text-nowrap" data-label="Last out">@(d.LastOut?.ToString("h:mm tt") ?? "—")</td>
+                                    <td class="text-end text-nowrap fw-semibold" data-label="Time inside">@ReportService.FormatDuration(d.Total)</td>
                                 </tr>
                             }
                         </tbody>
                     </table>
+                </div>
                 </div>
             }
         </div>

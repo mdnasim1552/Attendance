@@ -27,6 +27,7 @@ builder.WebHost.ConfigureKestrel(kestrel =>
     kestrel.ListenAnyIP(port, listen => listen.UseHttpOrHttps(certificate, log));
 });
 builder.Services.AddSingleton(new LocalStore(Path.Combine(dataDirectory, "bridge.db")));
+builder.Services.AddSingleton<MachineBlocking>();
 builder.Services.AddHttpClient(Forwarder.ClientName, c => c.Timeout = TimeSpan.FromSeconds(60));
 builder.Services.AddHostedService<Forwarder>();
 
@@ -44,6 +45,7 @@ app.MapGet("/", async (LocalStore store, IOptions<BridgeOptions> options) =>
 {
     string Value(string? v) => System.Net.WebUtility.HtmlEncode(v ?? "—");
     var problem = options.Value.Problem() ?? await store.GetAsync(StateKeys.LastError);
+    var blocks = (await store.GetBlocksAsync()).Values.Where(b => b.Status != MachineBlock.Restored).ToList();
     var html = $"""
         <!DOCTYPE html><html><head><meta charset="utf-8"><title>Attendance Bridge</title>
         <style>body{"{"}font-family:Segoe UI,Arial;margin:2rem;color:#1f2937{"}"} td{"{"}padding:.3rem 1rem .3rem 0{"}"} .bad{"{"}color:#b91c1c{"}"} .ok{"{"}color:#047857{"}"}</style></head>
@@ -58,6 +60,7 @@ app.MapGet("/", async (LocalStore store, IOptions<BridgeOptions> options) =>
         <tr><td>Punches waiting to send</td><td>{await store.CountUnsentPunchesAsync()}</td></tr>
         <tr><td>Last sent to the website</td><td>{Value(await store.GetAsync(StateKeys.LastSentAt))}</td></tr>
         <tr><td>Commands waiting for the machine</td><td>{await store.CountWaitingCommandsAsync()}</td></tr>
+        <tr><td>Blocked on the machine</td><td>{blocks.Count(b => b.Status == MachineBlock.Blocked)} <small>({blocks.Count(b => b.Status != MachineBlock.Blocked)} being blocked, put back or failed)</small></td></tr>
         </table></body></html>
         """;
     return Results.Content(html, "text/html");

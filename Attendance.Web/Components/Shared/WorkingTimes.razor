@@ -30,7 +30,10 @@
                                         <span class="text-muted small ms-1" title="People have this time until another one is chosen for them">for new people</span>
                                     }
                                 </td>
-                                <td class="text-end"><button class="btn btn-sm btn-outline-danger" @onclick="() => RemoveTimeAsync(time)">Remove</button></td>
+                                <td class="text-end">
+                                    <button class="btn btn-sm btn-icon btn-outline-danger" title="Remove @time.Text"
+                                            @onclick="() => RemoveTimeAsync(time)"><Icon Name="trash" Size="16" /><span class="btn-label">Remove</span></button>
+                                </td>
                             </tr>
                         }
                     </tbody>
@@ -152,7 +155,7 @@
                 <label class="choice-person" @key="s.Id">
                     <input class="form-check-input" type="checkbox" checked="@_ticked.Contains(s.Id)" @onchange="e => Tick(s.Id, e.Value is true)" />
                     <PersonCell Name="@s.Name" Code="@s.Login" />
-                    <span class="ms-auto text-end text-nowrap">
+                    <span class="choice-info">
                         @if (Schedule.IsExempt(s.Id))
                         {
                             <span class="badge-soft warn me-1">Not in Late / early</span>

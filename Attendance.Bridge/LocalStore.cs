@@ -5,10 +5,17 @@ namespace Attendance.Bridge;
 
 public sealed record StoredPunch(long Id, string Pin, DateTime Time);
 
+/// <summary>A saved record of a blocked user. <see cref="User"/> is the user record itself; fingerprints and faces are not read out here.</summary>
+public sealed record SavedRecord(long Id, string Kind, string? User);
+
+/// <summary>How a command for the machine stands: answered (with the machine's code) or still waiting.</summary>
+public sealed record CommandState(long Id, bool Done, int? Return, DateTime? FirstGivenAt);
+
 /// <summary>
 /// The bridge's own small database (App_Data\bridge.db): every punch and user the machine sent, whether it has
 /// reached the website yet, the commands for the machine, and a few status values. Punches are kept here first, so
-/// nothing is lost while the internet is down.
+/// nothing is lost while the internet is down. It also holds who is blocked on the machine and, for them only,
+/// the fingerprint and face records the machine gave before they were removed (see <see cref="MachineBlocking"/>).
 /// </summary>
 public sealed class LocalStore
 {
@@ -17,6 +24,18 @@ public sealed class LocalStore
 
     /// <summary>A command the machine took but did not answer is given again after this long.</summary>
     public static readonly TimeSpan ResendAfter = TimeSpan.FromMinutes(2);
+
+    /// <summary>The machine takes several commands in one answer, one per line.</summary>
+    public const int MaxCommandsAtOnce = 4;
+
+    /// <summary>After the first command, more are added to one answer only up to about this many characters.</summary>
+    public const int MaxCommandChars = 20_000;
+
+    /// <summary>The "return code" of a command the machine never answered, or that could not be given.</summary>
+    public const int NoAnswer = -9999;
+
+    /// <summary>At most this many saved records per blocked user (a user has ten fingers, a face, a photo…).</summary>
+    public const int MaxRecordsPerUser = 60;
 
     private const string TimeFormat = "yyyy-MM-dd HH:mm:ss";
     private readonly string _connectionString;
@@ -48,7 +67,31 @@ public sealed class LocalStore
                 done_at TEXT NULL,
                 return_code INTEGER NULL);
             CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NULL);
+            CREATE TABLE IF NOT EXISTS blocks (pin TEXT PRIMARY KEY, json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS biometrics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pin TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                slot TEXT NOT NULL,
+                data TEXT NOT NULL,
+                saved_at TEXT NOT NULL,
+                UNIQUE (pin, kind, slot));
             """)).GetAwaiter().GetResult();
+        // Added later: a bridge.db made by an older version gets them now.
+        Run(c =>
+        {
+            AddColumn(c, "commands", "first_given_at", "TEXT NULL");
+            AddColumn(c, "commands", "biometric_id", "INTEGER NULL");
+            return Task.CompletedTask;
+        }).GetAwaiter().GetResult();
+    }
+
+    private static void AddColumn(SqliteConnection connection, string table, string column, string type)
+    {
+        using var has = connection.CreateCommand();
+        has.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'";
+        if (Convert.ToInt32(has.ExecuteScalar()) == 0)
+            Execute(connection, $"ALTER TABLE {table} ADD COLUMN {column} {type}");
     }
 
     // ---------- Punches ----------
@@ -173,43 +216,106 @@ public sealed class LocalStore
 
     // ---------- Commands for the machine ----------
 
-    public Task QueueCommandAsync(string text, DateTime now) => Run(c =>
+    /// <summary>
+    /// Queues a command and returns its number. With <paramref name="biometricId"/> the command writes that saved
+    /// record back: its text is made when it is given, so a fingerprint is never copied into the command list.
+    /// </summary>
+    public Task<long> QueueCommandAsync(string text, DateTime now, long? biometricId = null) => Run(c =>
     {
         using var command = c.CreateCommand();
-        command.CommandText = "INSERT INTO commands (text, queued_at) VALUES ($text, $now)";
+        command.CommandText = "INSERT INTO commands (text, queued_at, biometric_id) VALUES ($text, $now, $biometric); SELECT last_insert_rowid()";
         command.Parameters.AddWithValue("$text", text);
         command.Parameters.AddWithValue("$now", Text(now));
-        command.ExecuteNonQuery();
-        return Task.CompletedTask;
+        command.Parameters.AddWithValue("$biometric", (object?)biometricId ?? DBNull.Value);
+        return Task.FromResult(Convert.ToInt64(command.ExecuteScalar()));
     });
 
-    /// <summary>The next command for the machine as "C:id:text", or "OK" when there is none.</summary>
+    /// <summary>
+    /// The next commands for the machine as "C:id:text", one per line (at most <see cref="MaxCommandsAtOnce"/>),
+    /// or "OK" when there is none.
+    /// </summary>
     public Task<string> NextCommandAsync(DateTime now) => Run(c =>
     {
-        using var command = c.CreateCommand();
-        command.CommandText = """
-            SELECT id, text FROM commands
-            WHERE done_at IS NULL AND (given_at IS NULL OR given_at < $resend)
-            ORDER BY id LIMIT 1
-            """;
-        command.Parameters.AddWithValue("$resend", Text(now - ResendAfter));
-        using var reader = command.ExecuteReader();
-        if (!reader.Read())
-            return Task.FromResult("OK");
-        var (id, text) = (reader.GetInt64(0), reader.GetString(1));
-        reader.Close();
+        var waiting = new List<(long Id, string Text, bool Record, string? Kind, string? Data)>();
+        using (var command = c.CreateCommand())
+        {
+            command.CommandText = """
+                SELECT c.id, c.text, c.biometric_id, b.kind, b.data FROM commands c
+                LEFT JOIN biometrics b ON b.id = c.biometric_id
+                WHERE c.done_at IS NULL AND (c.given_at IS NULL OR c.given_at < $resend)
+                ORDER BY c.id LIMIT $take
+                """;
+            command.Parameters.AddWithValue("$resend", Text(now - ResendAfter));
+            command.Parameters.AddWithValue("$take", MaxCommandsAtOnce);
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                waiting.Add((reader.GetInt64(0), reader.GetString(1), !reader.IsDBNull(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4)));
+        }
+
+        using var transaction = c.BeginTransaction();
         using var given = c.CreateCommand();
-        given.CommandText = "UPDATE commands SET given_at = $now WHERE id = $id";
+        given.Transaction = transaction;
+        given.CommandText = "UPDATE commands SET given_at = $now, first_given_at = COALESCE(first_given_at, $now) WHERE id = $id";
         given.Parameters.AddWithValue("$now", Text(now));
-        given.Parameters.AddWithValue("$id", id);
-        given.ExecuteNonQuery();
-        return Task.FromResult($"C:{id}:{text}");
+        var givenId = given.Parameters.Add("$id", SqliteType.Integer);
+        using var gone = c.CreateCommand();
+        gone.Transaction = transaction;
+        gone.CommandText = "UPDATE commands SET done_at = $now, return_code = $code WHERE id = $id";
+        gone.Parameters.AddWithValue("$now", Text(now));
+        gone.Parameters.AddWithValue("$code", NoAnswer);
+        var goneId = gone.Parameters.Add("$id", SqliteType.Integer);
+
+        var lines = new List<string>();
+        var chars = 0;
+        foreach (var (id, text, record, kind, data) in waiting)
+        {
+            if (record && (kind is null || data is null))
+            {
+                // The saved record it was to write back is gone: nothing to give.
+                goneId.Value = id;
+                gone.ExecuteNonQuery();
+                continue;
+            }
+            var line = $"C:{id}:{(record ? MachineProtocol.RestoreCommand(kind!, data!) : text)}";
+            if (lines.Count > 0 && chars + line.Length > MaxCommandChars)
+                break;
+            lines.Add(line);
+            chars += line.Length;
+            givenId.Value = id;
+            given.ExecuteNonQuery();
+        }
+        transaction.Commit();
+        return Task.FromResult(lines.Count == 0 ? "OK" : string.Join('\n', lines));
     });
+
+    /// <summary>How the given commands stand. One that is not in the list any more counts as never answered.</summary>
+    public Task<List<CommandState>> GetCommandStatesAsync(IReadOnlyCollection<long> ids) => Run(c =>
+    {
+        var states = new List<CommandState>();
+        using var command = c.CreateCommand();
+        command.CommandText = "SELECT done_at IS NOT NULL, return_code, first_given_at FROM commands WHERE id = $id";
+        var id = command.Parameters.Add("$id", SqliteType.Integer);
+        foreach (var commandId in ids)
+        {
+            id.Value = commandId;
+            using var reader = command.ExecuteReader();
+            states.Add(!reader.Read()
+                ? new CommandState(commandId, true, NoAnswer, null)
+                : new CommandState(commandId, reader.GetBoolean(0), reader.IsDBNull(1) ? null : reader.GetInt32(1),
+                    reader.IsDBNull(2) ? null : ParseTime(reader.GetString(2))));
+        }
+        return Task.FromResult(states);
+    });
+
+    /// <summary>Commands the machine never answered are given up (it does not know them).</summary>
+    public Task GiveUpCommandsAsync(IReadOnlyCollection<long> ids, DateTime now) =>
+        CommandsDoneAsync(ids.Select(id => (id, NoAnswer)), now);
 
     public Task CommandsDoneAsync(IEnumerable<(long Id, int Return)> answers, DateTime now) => Run(c =>
     {
         using var command = c.CreateCommand();
-        command.CommandText = "UPDATE commands SET done_at = $now, return_code = $code WHERE id = $id";
+        command.CommandText = "UPDATE commands SET done_at = $now, return_code = $code WHERE id = $id AND done_at IS NULL";
         command.Parameters.AddWithValue("$now", Text(now));
         var id = command.Parameters.Add("$id", SqliteType.Integer);
         var code = command.Parameters.Add("$code", SqliteType.Integer);
@@ -223,6 +329,112 @@ public sealed class LocalStore
     });
 
     public Task<int> CountWaitingCommandsAsync() => Run(c => Task.FromResult(Convert.ToInt32(Scalar(c, "SELECT COUNT(*) FROM commands WHERE done_at IS NULL"))));
+
+    // ---------- People blocked on the machine, and what the machine gave about them ----------
+
+    public Task<string?> GetUserNameAsync(string pin) => Run(c =>
+    {
+        using var command = c.CreateCommand();
+        command.CommandText = "SELECT name FROM users WHERE pin = $pin";
+        command.Parameters.AddWithValue("$pin", pin);
+        return Task.FromResult(command.ExecuteScalar() as string);
+    });
+
+    /// <summary>Everyone being blocked, blocked or just put back: machine user number → how it stands.</summary>
+    public Task<Dictionary<string, MachineBlock>> GetBlocksAsync() => Run(c =>
+    {
+        using var command = c.CreateCommand();
+        command.CommandText = "SELECT pin, json FROM blocks ORDER BY pin";
+        using var reader = command.ExecuteReader();
+        var blocks = new Dictionary<string, MachineBlock>();
+        while (reader.Read())
+            if (System.Text.Json.JsonSerializer.Deserialize<MachineBlock>(reader.GetString(1)) is { } block)
+                blocks[reader.GetString(0)] = block;
+        return Task.FromResult(blocks);
+    });
+
+    public Task SaveBlockAsync(string pin, MachineBlock block) => Run(c =>
+    {
+        using var command = c.CreateCommand();
+        command.CommandText = "INSERT INTO blocks (pin, json) VALUES ($pin, $json) ON CONFLICT (pin) DO UPDATE SET json = excluded.json";
+        command.Parameters.AddWithValue("$pin", pin);
+        command.Parameters.AddWithValue("$json", System.Text.Json.JsonSerializer.Serialize(block));
+        command.ExecuteNonQuery();
+        return Task.CompletedTask;
+    });
+
+    public Task RemoveBlockAsync(string pin) => Run(c =>
+    {
+        using var command = c.CreateCommand();
+        command.CommandText = "DELETE FROM blocks WHERE pin = $pin";
+        command.Parameters.AddWithValue("$pin", pin);
+        command.ExecuteNonQuery();
+        return Task.CompletedTask;
+    });
+
+    /// <summary>Keeps records the machine sent (a newer copy of the same finger replaces the older one). Returns how many were kept.</summary>
+    public Task<int> SaveRecordsAsync(IEnumerable<MachineRecord> records, DateTime now) => Run(c =>
+    {
+        using var transaction = c.BeginTransaction();
+        using var count = c.CreateCommand();
+        count.Transaction = transaction;
+        count.CommandText = """
+            SELECT (SELECT COUNT(*) FROM biometrics WHERE pin = $pin),
+                   (SELECT COUNT(*) FROM biometrics WHERE pin = $pin AND kind = $kind AND slot = $slot)
+            """;
+        using var save = c.CreateCommand();
+        save.Transaction = transaction;
+        save.CommandText = """
+            INSERT INTO biometrics (pin, kind, slot, data, saved_at) VALUES ($pin, $kind, $slot, $data, $now)
+            ON CONFLICT (pin, kind, slot) DO UPDATE SET data = excluded.data, saved_at = excluded.saved_at
+            """;
+        var parameters = new[] { count, save }.Select(command => (
+            Pin: command.Parameters.Add("$pin", SqliteType.Text),
+            Kind: command.Parameters.Add("$kind", SqliteType.Text),
+            Slot: command.Parameters.Add("$slot", SqliteType.Text))).ToList();
+        var data = save.Parameters.Add("$data", SqliteType.Text);
+        save.Parameters.AddWithValue("$now", Text(now));
+        var kept = 0;
+        foreach (var record in records)
+        {
+            foreach (var p in parameters)
+                (p.Pin.Value, p.Kind.Value, p.Slot.Value) = (record.Pin, record.Kind, record.Slot);
+            using (var reader = count.ExecuteReader())
+            {
+                reader.Read();
+                if (reader.GetInt32(1) == 0 && reader.GetInt32(0) >= MaxRecordsPerUser)
+                    continue;
+            }
+            data.Value = record.Data;
+            save.ExecuteNonQuery();
+            kept++;
+        }
+        transaction.Commit();
+        return Task.FromResult(kept);
+    });
+
+    /// <summary>What is saved about a user, oldest first. Only the user record itself is read out.</summary>
+    public Task<List<SavedRecord>> GetSavedRecordsAsync(string pin) => Run(c =>
+    {
+        using var command = c.CreateCommand();
+        command.CommandText = "SELECT id, kind, CASE WHEN kind = $user THEN data END FROM biometrics WHERE pin = $pin ORDER BY id";
+        command.Parameters.AddWithValue("$user", MachineProtocol.UserKind);
+        command.Parameters.AddWithValue("$pin", pin);
+        using var reader = command.ExecuteReader();
+        var list = new List<SavedRecord>();
+        while (reader.Read())
+            list.Add(new SavedRecord(reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+        return Task.FromResult(list);
+    });
+
+    public Task DeleteSavedRecordsAsync(string pin) => Run(c =>
+    {
+        using var command = c.CreateCommand();
+        command.CommandText = "DELETE FROM biometrics WHERE pin = $pin";
+        command.Parameters.AddWithValue("$pin", pin);
+        command.ExecuteNonQuery();
+        return Task.CompletedTask;
+    });
 
     // ---------- Status values ----------
 

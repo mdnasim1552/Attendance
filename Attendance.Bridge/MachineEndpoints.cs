@@ -30,7 +30,7 @@ public static class MachineEndpoints
                 return Text(MachineProtocol.Options(SN!));
             });
 
-            group.MapPost(cdata, async (HttpContext context, string? SN, string? table, LocalStore store, IOptions<BridgeOptions> options) =>
+            group.MapPost(cdata, async (HttpContext context, string? SN, string? table, LocalStore store, MachineBlocking blocking, IOptions<BridgeOptions> options) =>
             {
                 if (Refuse(SN, options.Value, log) is { } refused)
                     return refused;
@@ -40,14 +40,18 @@ public static class MachineEndpoints
                 {
                     var punches = MachineProtocol.ParseAttLog(body);
                     var added = await store.AddPunchesAsync(punches, DateTime.Now);
+                    await blocking.AfterPunchesAsync(punches);
                     log.LogInformation("Machine {Serial}: {Count} punches ({New} new)", SN, punches.Count, added);
                     return Text($"OK: {punches.Count}");
                 }
-                // Users come in the operation log or the user table; fingerprints, faces and photos are not kept.
+                // Users come in the operation log or the user table. Fingerprints, faces and photos are kept only
+                // for someone who is being blocked (MachineBlocking), and only on this PC.
                 var users = MachineProtocol.ParseUsers(body);
                 if (users.Count > 0)
                     log.LogInformation("Machine {Serial}: {Count} users ({Changed} new or renamed)", SN, users.Count,
                         await store.UpsertUsersAsync(users, DateTime.Now));
+                if (await blocking.ReceiveRecordsAsync(table, body, DateTime.Now) is > 0 and var kept)
+                    log.LogInformation("Machine {Serial}: kept {Count} records of users being blocked", SN, kept);
                 return Text($"OK: {CountLines(body)}");
             });
         }
@@ -55,7 +59,7 @@ public static class MachineEndpoints
         // Newer firmware answers "DATA QUERY" here, a table at a time.
         foreach (var querydata in new[] { "/querydata", "/querydata.aspx" })
         {
-            group.MapPost(querydata, async (HttpContext context, string? SN, string? tablename, LocalStore store, IOptions<BridgeOptions> options) =>
+            group.MapPost(querydata, async (HttpContext context, string? SN, string? tablename, LocalStore store, MachineBlocking blocking, IOptions<BridgeOptions> options) =>
             {
                 if (Refuse(SN, options.Value, log) is { } refused)
                     return refused;
@@ -66,7 +70,12 @@ public static class MachineEndpoints
                     await store.UpsertUsersAsync(users, DateTime.Now);
                 var punches = MachineProtocol.ParseQueryPunches(body);
                 if (punches.Count > 0)
+                {
                     await store.AddPunchesAsync(punches, DateTime.Now);
+                    await blocking.AfterPunchesAsync(punches);
+                }
+                if (await blocking.ReceiveRecordsAsync(tablename, body, DateTime.Now) is > 0 and var kept)
+                    log.LogInformation("Machine {Serial}: kept {Count} records of users being blocked", SN, kept);
                 log.LogInformation("Machine {Serial}: querydata {Table}: {Users} users, {Punches} punches", SN, tablename, users.Count, punches.Count);
                 return Text($"{tablename ?? "user"}={CountLines(body)}");
             });
@@ -74,7 +83,7 @@ public static class MachineEndpoints
 
         foreach (var getrequest in new[] { "/getrequest", "/getrequest.aspx" })
         {
-            group.MapGet(getrequest, async (string? SN, string? INFO, LocalStore store, IOptions<BridgeOptions> options) =>
+            group.MapGet(getrequest, async (string? SN, string? INFO, LocalStore store, MachineBlocking blocking, IOptions<BridgeOptions> options) =>
             {
                 if (Refuse(SN, options.Value, log) is { } refused)
                     return refused;
@@ -82,22 +91,24 @@ public static class MachineEndpoints
                 // Many machines add "INFO=firmware,users,fingerprints,attendance records,IP,…" to this request.
                 if (MachineProtocol.ParseInfoQuery(INFO) is { } counts)
                     await SaveCountsAsync(store, counts);
+                await blocking.ContinueAsync(DateTime.Now);
                 var command = await store.NextCommandAsync(DateTime.Now);
                 if (command != "OK")
-                    log.LogInformation("Machine {Serial}: given command {Command}", SN, command);
+                    log.LogInformation("Machine {Serial}: given command {Command}", SN, Shown(command));
                 return Text(command);
             });
         }
 
         foreach (var devicecmd in new[] { "/devicecmd", "/devicecmd.aspx" })
         {
-            group.MapPost(devicecmd, async (HttpContext context, string? SN, LocalStore store, IOptions<BridgeOptions> options) =>
+            group.MapPost(devicecmd, async (HttpContext context, string? SN, LocalStore store, MachineBlocking blocking, IOptions<BridgeOptions> options) =>
             {
                 if (Refuse(SN, options.Value, log) is { } refused)
                     return refused;
                 var body = await ReadBodyAsync(context);
                 log.LogInformation("Machine {Serial}: command answer {Answer}", SN, body.Trim());
                 await store.CommandsDoneAsync(MachineProtocol.ParseCommandResults(body), DateTime.Now);
+                await blocking.ContinueAsync(DateTime.Now);
                 // The answer to INFO lists what the machine holds ("UserCount=21", "TransactionCount=5", …).
                 if (MachineProtocol.ParseInfoAnswer(body) is { } counts)
                     await SaveCountsAsync(store, counts);
@@ -153,5 +164,10 @@ public static class MachineEndpoints
 
     private static int CountLines(string body) => body.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
 
-    private static IResult Text(string text) => Results.Text(text, "text/plain", Encoding.ASCII);
+    /// <summary>Commands as written to the log: shortened, so a fingerprint or a photo being put back is not written out.</summary>
+    private static string Shown(string commands) =>
+        string.Join(" | ", commands.Split('\n').Select(c => c.Length > 120 ? $"{c[..120]}… ({c.Length} characters)" : c));
+
+    /// <summary>Plain text for the machine. A name in another script (put back with a blocked user) goes as UTF-8, as the machine sent it.</summary>
+    private static IResult Text(string text) => Results.Text(text, "text/plain", text.All(char.IsAscii) ? Encoding.ASCII : Encoding.UTF8);
 }

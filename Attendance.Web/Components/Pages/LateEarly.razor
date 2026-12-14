@@ -4,7 +4,8 @@
 @inject SettingsService Settings
 
 @* Each attended day against the working time the person had that day: who came late and who left early, and by how much.
-   People left out of the report (Settings) are not shown. *@
+   People left out of the report (Settings) are not shown.
+   Both tables fold into cards on a small screen (app.css, "Tables that fold into cards"). *@
 
 <PageTitle>Late / early</PageTitle>
 
@@ -110,8 +111,8 @@ else if (_days.Count > 0)
 
             @if (Showing is null && _tab == ByPerson)
             {
-                <div class="table-responsive">
-                    <table class="table table-hover align-middle mb-0">
+                <div class="table-responsive fold" style="--fold-below: 830">
+                    <table class="table table-hover align-middle mb-0 fold-table fold-tight">
                         <thead>
                             <tr>
                                 <th>Person</th><th>Usual time now</th><th class="text-end">Days</th><th class="text-end">Late entries</th><th class="text-end">Late in total</th>
@@ -122,15 +123,20 @@ else if (_days.Count > 0)
                             @foreach (var s in _summary)
                             {
                                 <tr>
-                                    <td><PersonCell Name="@s.Name" Code="@s.Code" /></td>
-                                    <td class="text-nowrap text-muted">@Schedule.UsualFor(s.UserId, Settings.Today).Text</td>
-                                    <td class="text-end">@s.Days</td>
-                                    <td class="text-end">@if (s.LateDays > 0) { <span class="badge-soft warn">@s.LateDays</span> } else { <span class="text-muted">0</span> }</td>
-                                    <td class="text-end text-nowrap">@(s.LateDays > 0 ? ReportService.FormatDuration(s.LateTotal) : "—")</td>
-                                    <td class="text-end">@if (s.EarlyDays > 0) { <span class="badge-soft warn">@s.EarlyDays</span> } else { <span class="text-muted">0</span> }</td>
-                                    <td class="text-end text-nowrap">@(s.EarlyDays > 0 ? ReportService.FormatDuration(s.EarlyTotal) : "—")</td>
-                                    <td class="text-end">@s.OnTimeDays</td>
-                                    <td class="text-end"><button class="btn btn-sm btn-outline-secondary" @onclick="() => ShowMemberAsync(s.UserId)">Details</button></td>
+                                    <td class="cell-main"><PersonCell Name="@s.Name" Code="@s.Code" /></td>
+                                    <td class="text-nowrap text-muted" data-label="Usual time now">@Schedule.UsualFor(s.UserId, Settings.Today).Text</td>
+                                    <td class="text-end" data-label="Days">@s.Days</td>
+                                    <td class="text-end" data-label="Late entries">@if (s.LateDays > 0) { <span class="badge-soft warn">@s.LateDays</span> } else { <span class="text-muted">0</span> }</td>
+                                    <td class="text-end text-nowrap" data-label="Late in total">@(s.LateDays > 0 ? ReportService.FormatDuration(s.LateTotal) : "—")</td>
+                                    <td class="text-end" data-label="Left early">@if (s.EarlyDays > 0) { <span class="badge-soft warn">@s.EarlyDays</span> } else { <span class="text-muted">0</span> }</td>
+                                    <td class="text-end text-nowrap" data-label="Early in total">@(s.EarlyDays > 0 ? ReportService.FormatDuration(s.EarlyTotal) : "—")</td>
+                                    <td class="text-end" data-label="On time">@s.OnTimeDays</td>
+                                    <td class="cell-actions">
+                                        <div class="row-actions">
+                                            <button class="btn btn-sm btn-icon btn-outline-secondary" title="Details: @s.Name day by day"
+                                                    @onclick="() => ShowMemberAsync(s.UserId)"><Icon Name="list" Size="16" /><span class="btn-label">Details</span></button>
+                                        </div>
+                                    </td>
                                 </tr>
                             }
                         </tbody>
@@ -140,8 +146,9 @@ else if (_days.Count > 0)
             else
             {
                 <div class="section-sub">@shown.Count of @_days.Count days</div>
-                <div class="table-responsive" style="max-height: 640px">
-                    <table class="table table-hover align-middle mb-0">
+                <div class="fold" style="--fold-below: 880">
+                <div class="table-responsive table-scroll">
+                    <table class="table table-hover align-middle mb-0 fold-table fold-tight">
                         <thead class="sticky-top">
                             <tr>
                                 @if (Showing is null)
@@ -157,21 +164,21 @@ else if (_days.Count > 0)
                                 <tr>
                                     @if (Showing is null)
                                     {
-                                        <td><PersonCell Name="@d.Day.Name" Code="@d.Day.Code" /></td>
+                                        <td class="cell-main"><PersonCell Name="@d.Day.Name" Code="@d.Day.Code" /></td>
                                     }
-                                    <td class="text-nowrap">@d.Day.Day.ToString("ddd, dd-MMM-yyyy")</td>
-                                    <td class="text-nowrap">
+                                    <td class="text-nowrap @(Showing is null ? "cell-line" : "cell-main")" data-label="Date">@d.Day.Day.ToString("ddd, dd-MMM-yyyy")</td>
+                                    <td class="text-nowrap cell-wide" data-label="Working time">
                                         @d.Time.Text
                                         @if (d.Time.HalfDay)
                                         {
                                             <span class="badge-soft info ms-1">Half day</span>
                                         }
                                     </td>
-                                    <td class="text-nowrap">@d.Day.FirstIn.ToString("h:mm tt")</td>
-                                    <td class="text-nowrap fw-semibold">@(d.IsLate ? ReportService.FormatDuration(d.Late) : "—")</td>
-                                    <td class="text-nowrap">@(d.Day.Open > 0 ? "—" : d.Day.LastOut?.ToString("h:mm tt") ?? "—")</td>
-                                    <td class="text-nowrap fw-semibold">@(d.LeftEarly ? ReportService.FormatDuration(d.Early) : "—")</td>
-                                    <td>
+                                    <td class="text-nowrap" data-label="First in">@d.Day.FirstIn.ToString("h:mm tt")</td>
+                                    <td class="text-nowrap fw-semibold" data-label="Late by">@(d.IsLate ? ReportService.FormatDuration(d.Late) : "—")</td>
+                                    <td class="text-nowrap" data-label="Last out">@(d.Day.Open > 0 ? "—" : d.Day.LastOut?.ToString("h:mm tt") ?? "—")</td>
+                                    <td class="text-nowrap fw-semibold" data-label="Left early by">@(d.LeftEarly ? ReportService.FormatDuration(d.Early) : "—")</td>
+                                    <td class="cell-status">
                                         <div class="d-flex flex-wrap gap-1">
                                             @if (d.IsLate)
                                             {
@@ -206,6 +213,7 @@ else if (_days.Count > 0)
                             }
                         </tbody>
                     </table>
+                </div>
                 </div>
             }
         </div>

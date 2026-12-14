@@ -63,8 +63,10 @@
 
 <div class="card">
     <div class="card-body">
-        <div class="table-responsive" style="max-height: 65vh">
-            <table class="table table-hover align-middle mb-0">
+        @* Cards on a small screen (app.css, "Tables that fold into cards"); the date leads where no person is shown. *@
+        <div class="fold" style="--fold-below: 640">
+        <div class="table-responsive table-scroll">
+            <table class="table table-hover align-middle mb-0 fold-table fold-tight fold-compact status-corner">
                 <thead class="sticky-top">
                     <tr>
                         <th>Date</th>
@@ -79,15 +81,15 @@
                     @foreach (var v in _visits)
                     {
                         <tr>
-                            <td class="text-nowrap">@v.CheckIn.ToString("ddd, dd-MMM-yyyy")</td>
+                            <td class="text-nowrap @(_viewer?.SeesOthers == true ? "cell-line" : "cell-main")" data-label="Date">@v.CheckIn.ToString("ddd, dd-MMM-yyyy")</td>
                             @if (_viewer?.SeesOthers == true)
                             {
-                                <td><PersonCell Name="@v.Name" Code="@v.Code" /></td>
+                                <td class="cell-main"><PersonCell Name="@v.Name" Code="@v.Code" /></td>
                             }
-                            <td class="text-nowrap">@v.CheckIn.ToString("h:mm tt")</td>
-                            <td class="text-nowrap">@(v.CheckOut?.ToString("h:mm tt") ?? "—")</td>
-                            <td class="text-end text-nowrap">@ReportService.FormatDuration(v.Duration)</td>
-                            <td>
+                            <td class="text-nowrap" data-label="Check in">@v.CheckIn.ToString("h:mm tt")</td>
+                            <td class="text-nowrap" data-label="Check out">@(v.CheckOut?.ToString("h:mm tt") ?? "—")</td>
+                            <td class="text-end text-nowrap" data-label="Time inside">@ReportService.FormatDuration(v.Duration)</td>
+                            <td class="cell-status">
                                 @if (v.CheckOut is not null)
                                 {
                                     <span class="badge-soft">Complete</span>
@@ -109,6 +111,7 @@
                     }
                 </tbody>
             </table>
+        </div>
         </div>
     </div>
 </div>

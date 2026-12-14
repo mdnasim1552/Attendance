@@ -3,9 +3,14 @@
 @inject AccountService Accounts
 @inject SettingsService Settings
 @inject AccessService Access
+@inject BridgeService Bridge
+@implements IDisposable
 
 @* Staff come from the attendance machine (through the bridge); here the super admin resets passwords, unlocks and blocks,
-   and chooses whose attendance each person may see. *@
+   and chooses whose attendance each person may see. There are two blocks: "Block sign-in" stops someone signing in to
+   this website (at once); "Block on machine" makes the attendance machine refuse them (the bridge does it within a
+   minute: it saves their fingerprint and face on the office PC, removes them from the machine, and puts them back on
+   unblock). *@
 
 <PageTitle>People</PageTitle>
 
@@ -16,6 +21,8 @@
             Everyone enrolled on the attendance machine appears here (machine user 12 = ID M00012).
             They sign in with their name and, the first time, their ID as the password.
             Each person sees their own attendance; with <strong>Access</strong> you choose who may also see other people's.
+            <strong>Block sign-in</strong> stops someone using this website; <strong>Block on machine</strong> makes the
+            attendance machine refuse their finger and face until you unblock them.
         </p>
     </div>
 </div>
@@ -23,6 +30,14 @@
 @if (_message is not null)
 {
     <div class="alert @(_messageIsError ? "alert-danger" : "alert-success") py-2">@_message</div>
+}
+
+@if (_bridgeProblem is not null)
+{
+    <div class="alert alert-warning py-2">
+        Blocking and unblocking on the machine wait for the bridge. @_bridgeProblem
+        <a href="admin/settings?tab=machine">Attendance machine settings</a>
+    </div>
 }
 
 @if (Settings.Current.MembersSeeEveryone)
@@ -45,8 +60,10 @@
                 @_users.Count(u => u.Role == Roles.Staff && !u.MustChangePassword) have signed in and chosen a password
             </span>
         </div>
-        <div class="table-responsive">
-            <table class="table table-hover align-middle mb-0">
+        <div class="table-responsive fold" style="--fold-below: 960">
+            @* On a small screen each row becomes a card (app.css, "Tables that fold into cards"): data-label is the
+               cell's heading there, and the action buttons show their text beside the icon. *@
+            <table class="table table-hover align-middle mb-0 fold-table fold-tight">
                 <thead>
                     <tr><th>Person</th><th>Machine no.</th><th>Status</th><th>Can see</th><th class="text-end">Visits</th><th>Last punch</th><th>Last sign-in</th><th class="text-end">Actions</th></tr>
                 </thead>
@@ -54,10 +71,11 @@
                     @foreach (var u in _users)
                     {
                         var locked = u.LockedUntil is DateTime until && until > Settings.Now;
-                        <tr>
-                            <td><PersonCell Name="@u.Name" Code="@(u.Role == Roles.SuperAdmin ? "superadmin" : u.Login)" /></td>
-                            <td class="text-muted">@(u.Pin ?? "—")</td>
-                            <td>
+                        var machine = _machine.GetValueOrDefault(u.Id);
+                        <tr @key="u.Id">
+                            <td class="cell-main"><PersonCell Name="@u.Name" Code="@(u.Role == Roles.SuperAdmin ? "superadmin" : u.Login)" /></td>
+                            <td class="text-muted" data-label="Machine no.">@(u.Pin ?? "—")</td>
+                            <td class="cell-status">
                                 <div class="d-flex flex-wrap gap-1">
                                     @if (u.Role == Roles.SuperAdmin)
                                     {
@@ -65,7 +83,19 @@
                                     }
                                     @if (u.IsBlocked)
                                     {
-                                        <span class="badge-soft bad">blocked</span>
+                                        <span class="badge-soft bad" title="Cannot sign in to this website">sign-in blocked</span>
+                                    }
+                                    @if (machine is { IsBlocked: true })
+                                    {
+                                        <span class="badge-soft bad" title="Removed from the machine, which now refuses them. @SavedText(machine.Saved) kept on the office PC and put back when you unblock.">blocked on machine</span>
+                                    }
+                                    else if (machine is { IsFailed: true })
+                                    {
+                                        <span class="badge-soft bad" title="@machine.Error">@(machine.Wanted ? "machine block failed" : "machine unblock failed")</span>
+                                    }
+                                    else if (machine is not null)
+                                    {
+                                        <span class="badge-soft warn" title="@ProgressText(machine)">@(machine.Wanted ? "blocking on machine…" : "unblocking on machine…")</span>
                                     }
                                     @if (locked)
                                     {
@@ -80,8 +110,16 @@
                                         <span class="badge-soft warn" title="Punched before the machine's user list arrived: on Settings, ask the machine for its users">no name yet</span>
                                     }
                                 </div>
+                                @if (machine is { IsFailed: true })
+                                {
+                                    var machineError = machine.Error is { Length: > 0 } reason ? reason : "The bridge could not do it.";
+                                    <div class="small text-danger mt-1 cell-note">
+                                        @machineError
+                                        <button class="btn btn-link btn-sm p-0 align-baseline" title="Asks the bridge to do it again" @onclick="RetryMachineAsync">Try again</button>
+                                    </div>
+                                }
                             </td>
-                            <td class="text-nowrap">
+                            <td class="text-nowrap" data-label="Can see">
                                 @if (u.Role == Roles.SuperAdmin || Access.For(u.Id).Everyone)
                                 {
                                     <span class="badge-soft info">Everyone</span>
@@ -95,34 +133,68 @@
                                     <span class="text-muted">Own only</span>
                                 }
                             </td>
-                            <td class="text-end">@u.Visits</td>
-                            <td class="text-nowrap">@(u.LastPunch?.ToString("dd-MMM h:mm tt") ?? "—")</td>
-                            <td class="text-nowrap">@(u.LastLoginAt?.ToString("dd-MMM h:mm tt") ?? "never")</td>
-                            <td class="text-end text-nowrap">
-                                @if (u.Role == Roles.Staff)
-                                {
-                                    @if (locked)
+                            <td class="text-end" data-label="Visits">@u.Visits</td>
+                            <td class="text-nowrap" data-label="Last punch">@(u.LastPunch?.ToString("dd-MMM h:mm tt") ?? "—")</td>
+                            <td class="text-nowrap" data-label="Last sign-in">@(u.LastLoginAt?.ToString("dd-MMM h:mm tt") ?? "never")</td>
+                            <td class="cell-actions">
+                                @* Icon buttons: the text is read by screen readers and shown as a tooltip, and beside the icon on a small screen.
+                                   A step that asks "are you sure?" is spelled out. *@
+                                <div class="row-actions">
+                                    @if (u.Role == Roles.Staff)
                                     {
-                                        <button class="btn btn-sm btn-outline-secondary" @onclick="() => UnlockAsync(u)">Unlock</button>
-                                    }
-                                    @if (_confirmReset == u.Id)
-                                    {
-                                        <button class="btn btn-sm btn-danger" @onclick="() => ResetAsync(u)">Yes, reset</button>
-                                        <button class="btn btn-sm btn-link" @onclick="() => _confirmReset = null">Cancel</button>
+                                        @if (locked)
+                                        {
+                                            <button class="btn btn-sm btn-icon btn-outline-secondary" title="Unlock: lets them try their password again now"
+                                                    @onclick="() => UnlockAsync(u)"><Icon Name="unlock" Size="16" /><span class="btn-label">Unlock</span></button>
+                                        }
+                                        @if (_confirmReset == u.Id)
+                                        {
+                                            @* Short, so the row keeps its width (no wider than the icons it replaces). *@
+                                            <button class="btn btn-sm btn-danger" title="Reset @u.Name's password to their ID" @onclick="() => ResetAsync(u)">Yes, reset</button>
+                                            <button class="btn btn-sm btn-link btn-cancel" @onclick="() => _confirmReset = null">Cancel</button>
+                                        }
+                                        else if (_confirmMachine == u.Id)
+                                        {
+                                            <button class="btn btn-sm btn-danger" title="Block @u.Name on the machine" @onclick="() => MachineAsync(u, true)">Yes, block</button>
+                                            <button class="btn btn-sm btn-link btn-cancel" @onclick="() => _confirmMachine = null">Cancel</button>
+                                        }
+                                        else
+                                        {
+                                            <button class="btn btn-sm btn-icon btn-outline-secondary" title="Reset password: back to their ID; they choose a new one at sign-in"
+                                                    @onclick="() => { _confirmReset = u.Id; _confirmMachine = null; }"><Icon Name="key" Size="16" /><span class="btn-label">Reset password</span></button>
+                                            <button class="btn btn-sm btn-icon btn-outline-secondary" title="Access: choose whose attendance @u.Name may see"
+                                                    @onclick="() => OpenAccessAsync(u)"><Icon Name="eye" Size="16" /><span class="btn-label">Access</span></button>
+                                            @if (u.IsBlocked)
+                                            {
+                                                <button class="btn btn-sm btn-icon btn-outline-success" title="Unblock sign-in: lets them sign in to this website again"
+                                                        @onclick="() => BlockAsync(u)"><Icon Name="user-check" Size="16" /><span class="btn-label">Unblock sign-in</span></button>
+                                            }
+                                            else
+                                            {
+                                                <button class="btn btn-sm btn-icon btn-outline-danger" title="Block sign-in: stops them signing in to this website. The machine still takes their punches."
+                                                        @onclick="() => BlockAsync(u)"><Icon Name="user-x" Size="16" /><span class="btn-label">Block sign-in</span></button>
+                                            }
+                                            @if (u.Pin is not null)
+                                            {
+                                                @if (machine is { Wanted: true })
+                                                {
+                                                    <button class="btn btn-sm btn-icon btn-outline-success" title="Unblock on machine: puts them back with their saved fingerprint and face"
+                                                            @onclick="() => MachineAsync(u, false)"><Icon Name="fingerprint" Size="16" /><span class="btn-label">Unblock on machine</span></button>
+                                                }
+                                                else
+                                                {
+                                                    <button class="btn btn-sm btn-icon btn-outline-danger"
+                                                            title="Block on machine: the machine will refuse their finger and face. Both are saved on the office PC first and put back when you unblock."
+                                                            @onclick="() => { _confirmMachine = u.Id; _confirmReset = null; }"><Icon Name="fingerprint-off" Size="16" /><span class="btn-label">Block on machine</span></button>
+                                                }
+                                            }
+                                        }
                                     }
                                     else
                                     {
-                                        <button class="btn btn-sm btn-outline-secondary" title="Password back to their ID; they choose a new one at sign-in" @onclick="() => _confirmReset = u.Id">Reset password</button>
+                                        <a class="btn btn-sm btn-outline-secondary" href="change-password">Change password</a>
                                     }
-                                    <button class="btn btn-sm btn-outline-secondary" title="Choose whose attendance @u.Name may see" @onclick="() => OpenAccessAsync(u)">Access</button>
-                                    <button class="btn btn-sm @(u.IsBlocked ? "btn-outline-success" : "btn-outline-danger")" @onclick="() => BlockAsync(u)">
-                                        @(u.IsBlocked ? "Unblock" : "Block")
-                                    </button>
-                                }
-                                else
-                                {
-                                    <a class="btn btn-sm btn-outline-secondary" href="change-password">Change password</a>
-                                }
+                                </div>
                             </td>
                         </tr>
                     }
@@ -216,13 +288,83 @@
     private string? _message;
     private bool _messageIsError;
 
+    // Blocks on the machine: user → how it stands (only people who are blocked, or on the way there or back).
+    private Dictionary<int, MachineBlockRow> _machine = [];
+    private int? _confirmMachine;
+    private string? _bridgeProblem;
+    private CancellationTokenSource? _following;
+
     protected override Task OnInitializedAsync() => LoadAsync();
 
     private async Task LoadAsync()
     {
-        _users = await Accounts.GetUsersAsync(_search);
+        await ReadAsync();
         _loaded = true;
+        Follow();
     }
+
+    private async Task ReadAsync()
+    {
+        _users = await Accounts.GetUsersAsync(_search);
+        _machine = await Bridge.GetMachineBlocksAsync();
+        // Someone is waiting for the bridge: say so when it is not reporting.
+        _bridgeProblem = _machine.Values.Any(m => m.InProgress) ? BridgeHealth.Problem(await Bridge.GetStateAsync(), Settings.Now) : null;
+    }
+
+    /// <summary>While someone is being blocked or put back (it takes up to a minute), the list follows along by itself.</summary>
+    private void Follow()
+    {
+        if (_following is not null || !_machine.Values.Any(m => m.InProgress))
+            return;
+        var following = _following = new CancellationTokenSource();
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                while (_machine.Values.Any(m => m.InProgress))
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(5), following.Token);
+                    await ReadAsync();
+                    StateHasChanged();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                if (_following == following)
+                    _following = null;
+                following.Dispose();
+            }
+        });
+    }
+
+    public void Dispose() => _following?.Cancel();
+
+    private Task MachineAsync(UserRow u, bool block) =>
+        RunAsync(() => Bridge.SetMachineBlockedAsync(u.Id, block), block
+            ? $"{u.Name} will be blocked on the machine within a minute. Their fingerprint and face are saved on the office PC first, then they are removed from the machine."
+            : $"{u.Name} will be put back on the machine within a minute, with their fingerprint and face.");
+
+    private Task RetryMachineAsync() =>
+        RunAsync(async () => { await Bridge.RetryMachineBlocksAsync(); return null; }, "Trying again. This takes up to a minute.");
+
+    private static string SavedText(int saved) => saved switch
+    {
+        0 => "Their card or password is",
+        1 => "1 fingerprint / face record is",
+        _ => $"{saved} fingerprint / face records are"
+    };
+
+    private static string ProgressText(MachineBlockRow block) => (block.Wanted, block.State) switch
+    {
+        (_, null) => "Waiting for the bridge on the office PC: it asks every 30 seconds.",
+        (true, MachineBlockStates.Saving) => "The bridge is saving their fingerprint and face on the office PC.",
+        (true, MachineBlockStates.Removing) => "Their fingerprint and face are saved: the machine is removing them.",
+        (false, MachineBlockStates.Restoring) => "The machine is taking them back, with their fingerprint and face.",
+        _ => "Waiting for the bridge on the office PC: it asks every 30 seconds."
+    };
 
     private Task UnlockAsync(UserRow u) =>
         RunAsync(async () => { await Accounts.UnlockAsync(u.Id); return null; }, $"{u.Name} is unlocked.");
@@ -231,7 +373,7 @@
         RunAsync(() => Accounts.ResetPasswordAsync(u.Id), $"{u.Name}'s password is now their ID {u.Login}. They will choose a new one at sign-in.");
 
     private Task BlockAsync(UserRow u) =>
-        RunAsync(() => Accounts.SetBlockedAsync(u.Id, !u.IsBlocked), u.IsBlocked ? $"{u.Name} can sign in again." : $"{u.Name} is blocked and signed out.");
+        RunAsync(() => Accounts.SetBlockedAsync(u.Id, !u.IsBlocked), u.IsBlocked ? $"{u.Name} can sign in again." : $"{u.Name} cannot sign in any more and is signed out.");
 
     private async Task OpenAccessAsync(UserRow u)
     {
@@ -270,6 +412,7 @@
     {
         var error = await action();
         _confirmReset = null;
+        _confirmMachine = null;
         (_message, _messageIsError) = error is null ? (done, false) : (error, true);
         await LoadAsync();
     }

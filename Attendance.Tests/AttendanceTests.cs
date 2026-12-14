@@ -219,13 +219,20 @@ public class BridgeTests
         using var app = new TestApp();
         var status = new BridgeStatus("1.0.0", "NYU7252800300", app.Settings.Now, 0, null);
 
-        Assert.Equal(new BridgeRequests(false, null, null), await app.Bridge.StatusAsync(status, "1.2.3.4"));
+        (bool, DateTime?, DateTime?) nothing = (false, null, null);
+        async Task<(bool, DateTime?, DateTime?)> AskedAsync()
+        {
+            var asked = await app.Bridge.StatusAsync(status, "1.2.3.4");
+            return (asked.GetUsers, asked.PunchesFrom, asked.PunchesTo);
+        }
+
+        Assert.Equal(nothing, await AskedAsync());
         Assert.Null(await app.Bridge.RequestAsync(true, null, null));
         Assert.Null(await app.Bridge.RequestAsync(false, Day.AddDays(-30), Day));
         Assert.Equal("The To date cannot be after today.", await app.Bridge.RequestAsync(false, Day, Day.AddDays(5)));
 
-        Assert.Equal(new BridgeRequests(true, Day.AddDays(-30), Day), await app.Bridge.StatusAsync(status, "1.2.3.4"));
-        Assert.Equal(new BridgeRequests(false, null, null), await app.Bridge.StatusAsync(status, "1.2.3.4"));
+        Assert.Equal((true, (DateTime?)Day.AddDays(-30), (DateTime?)Day), await AskedAsync());
+        Assert.Equal(nothing, await AskedAsync());
         Assert.Equal("NYU7252800300", (await app.Bridge.GetStateAsync())!.Status.MachineSerial);
 
         // The bridge PC may be on another clock: the machine's last contact comes in UTC and is kept in office time.
@@ -236,6 +243,54 @@ public class BridgeTests
         app.Clock.Now = app.Clock.Now.AddMinutes(10);
         Assert.StartsWith("The Attendance Bridge last reported", BridgeHealth.Problem(await app.Bridge.GetStateAsync(), app.Settings.Now));
         Assert.StartsWith("The Attendance Bridge has not connected", BridgeHealth.Problem(null, app.Settings.Now));
+    }
+
+    [Fact]
+    public async Task Blocking_on_the_machine_goes_to_the_bridge_and_its_reports_show_on_People()
+    {
+        using var app = new TestApp();
+        await app.StaffAsync(("8", "Nasim"), ("9", "Rony"));
+        var (nasim, rony) = (await app.UserIdAsync("M00008"), await app.UserIdAsync("M00009"));
+        var status = new BridgeStatus("1.1.0", "NYU7252800300", app.Settings.Now, 0, null, []);
+        Task<BridgeRequests> ReportAsync(params BridgeBlock[] blocks) => app.Bridge.StatusAsync(status with { Blocks = [.. blocks] }, "1.2.3.4");
+
+        // Needs a bridge that knows how: one that has not connected, or an older one, cannot block anyone.
+        Assert.StartsWith("The Attendance Bridge has not connected", await app.Bridge.SetMachineBlockedAsync(nasim, true));
+        await app.Bridge.StatusAsync(status with { Version = "1.0.0", Blocks = null }, "1.2.3.4");
+        Assert.StartsWith("The Attendance Bridge on the office PC is version 1.0.0", await app.Bridge.SetMachineBlockedAsync(nasim, true));
+        Assert.Empty((await ReportAsync()).Blocked!);
+        Assert.Equal("User not found.", await app.Bridge.SetMachineBlockedAsync(9999, true));
+
+        // Asked: the bridge gets the whole list with every report, and People shows it as on the way.
+        Assert.Null(await app.Bridge.SetMachineBlockedAsync(nasim, true));
+        Assert.Null(await app.Bridge.SetMachineBlockedAsync(nasim, true));
+        var waiting = Assert.Single(await app.Bridge.GetMachineBlocksAsync());
+        Assert.Equal((nasim, true, (string?)null), (waiting.Key, waiting.Value.InProgress, waiting.Value.State));
+        Assert.Equal(["8"], (await ReportAsync()).Blocked);
+        Assert.Equal(["8"], (await ReportAsync(new BridgeBlock("8", MachineBlockStates.Saving, 0, null))).Blocked);
+        Assert.True((await app.Bridge.GetMachineBlocksAsync())[nasim].InProgress);
+
+        await ReportAsync(new BridgeBlock("8", MachineBlockStates.Blocked, 2, null));
+        var blocked = (await app.Bridge.GetMachineBlocksAsync())[nasim];
+        Assert.True(blocked is { IsBlocked: true, InProgress: false, Saved: 2 });
+
+        // A block the bridge could not do: shown with its reason, and "Try again" reaches the bridge.
+        Assert.Null(await app.Bridge.SetMachineBlockedAsync(rony, true));
+        await ReportAsync(new BridgeBlock("8", MachineBlockStates.Blocked, 2, null), new BridgeBlock("9", MachineBlockStates.Failed, 0, "The machine did not send…"));
+        Assert.True((await app.Bridge.GetMachineBlocksAsync())[rony] is { IsFailed: true, Error: "The machine did not send…" });
+        Assert.Null((await ReportAsync()).BlocksRetry);
+        await app.Bridge.RetryMachineBlocksAsync();
+        Assert.NotNull((await ReportAsync()).BlocksRetry);
+        Assert.Null(await app.Bridge.SetMachineBlockedAsync(rony, false));
+
+        // Unblocked: off the list at once; still shown until the bridge has put them back.
+        Assert.Null(await app.Bridge.SetMachineBlockedAsync(nasim, false));
+        Assert.Empty((await ReportAsync(new BridgeBlock("8", MachineBlockStates.Blocked, 2, null))).Blocked!);
+        Assert.True((await app.Bridge.GetMachineBlocksAsync())[nasim] is { Wanted: false, InProgress: true });
+        await ReportAsync(new BridgeBlock("8", MachineBlockStates.UnblockFailed, 2, "The machine refused 1 of the 3 records put back (code -1002)."));
+        Assert.True((await app.Bridge.GetMachineBlocksAsync())[nasim].IsFailed);
+        await ReportAsync();
+        Assert.Empty(await app.Bridge.GetMachineBlocksAsync());
     }
 
     [Fact]

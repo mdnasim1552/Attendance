@@ -15,6 +15,7 @@ Everyone can sign in to a website from anywhere to see their attendance and repo
   - It keeps them in `App_Data\bridge.db` and sends them out to the website.
   - Nothing on the office network is opened to the internet.
   - When the internet is down, punches wait on the PC and are sent later.
+  - It blocks people on the machine when the super admin asks (see [Blocking someone](#blocking-someone)).
 - **Attendance.Tests**: automated tests (`dotnet test`).
 
 ## Who can do what
@@ -24,7 +25,7 @@ Everyone can sign in to a website from anywhere to see their attendance and repo
 | Sign in | user name `superadmin` | their **name** (as on the machine) or their **ID** |
 | First password | `SuperAdmin:Password` from the settings if set (e.g. in `appsettings.Local.json`); otherwise a random one written to `App_Data\FIRST-LOGIN.txt` on the website's first start | their ID, e.g. `M00012` |
 | Dashboard, Visits, Report, Excel | everyone | only themselves (or everyone, if allowed in Settings) |
-| Users page (reset password, block, unlock) | ✔ | |
+| People page (reset password, block sign-in, block on machine, unlock) | ✔ | |
 | Settings (office name, time zone, bridge key, ask the machine) | ✔ | |
 
 Everyone must choose their own password the first time they sign in.
@@ -116,6 +117,29 @@ Then, on the website's Settings:
 Many machines keep only a few days of punches if other software downloads and clears them.
 Only one program can receive the machine's push. If the gym software or ZK software is set as the machine's Cloud Server, change that setting to the bridge.
 
+## Blocking someone
+
+The **People** page has two different blocks:
+
+| Button | What it does | When |
+|---|---|---|
+| **Block sign-in** | They cannot sign in to the website. The machine still takes their punches. | At once |
+| **Block on machine** | The machine refuses their finger, face and card. | Within a minute |
+
+**Block on machine** works like this, because the machine has no "blocked" switch that it obeys:
+
+1. The bridge asks the machine for the person's user record, fingerprints and face, and keeps a copy on the office PC.
+2. The bridge removes the person from the machine. The machine now refuses them.
+3. **Unblock on machine** writes the person and every saved record back. They do not have to enrol again.
+
+Good to know:
+- The copies stay in `App_Data\bridge.db` on the office PC. They are never sent to the website.
+- Only people being blocked are copied. The copy is deleted after the person has punched again.
+- If the machine sends no fingerprint or face for someone (and they have no card or password), they are **not** removed, and People says so.
+- If a step fails, People shows the reason and a **Try again** button.
+- Do not delete `bridge.db` while someone is blocked: their fingerprints would be lost and they would have to enrol again.
+- It needs bridge version 1.1 or later. To update the bridge: `Stop-Service AttendanceBridge`, copy the new files over the old ones (keep `appsettings.json` and `App_Data`), then `Start-Service AttendanceBridge`.
+
 ## Changing settings later
 
 - **New key**: Settings › Make a new key. Put it in the bridge's `appsettings.json`, then `Restart-Service AttendanceBridge`.
@@ -152,4 +176,4 @@ The website's API, all with header `X-Api-Key`:
 |---|---|---|
 | `POST /api/bridge/users` | `{ "users": [{ "pin": "12", "name": "Kamrul Karim" }] }` | added, renamed |
 | `POST /api/bridge/punches` | `{ "punches": [{ "pin": "12", "time": "2026-12-10T09:01:00" }] }` (machine time) | received, added, alreadyHad, newUsers, daysUpdated |
-| `POST /api/bridge/status` | version, machineSerial, machineLastContact (UTC), punchesWaiting, lastError | getUsers, punchesFrom, punchesTo (the super admin's requests) |
+| `POST /api/bridge/status` | version, machineSerial, machineLastContact (UTC), punchesWaiting, lastError, blocks (`[{ "pin": "8", "state": "Blocked", "saved": 2, "error": null }]`) | getUsers, punchesFrom, punchesTo (the super admin's requests), blocked (the machine numbers of everyone who should be blocked now), blocksRetry (changes on "Try again") |

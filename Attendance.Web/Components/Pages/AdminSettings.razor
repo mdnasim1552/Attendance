@@ -97,7 +97,7 @@ else
                             <h2 class="section-title">Status</h2>
                             <div class="section-sub">How the bridge and the machine are doing now.</div>
                         </div>
-                        <button class="btn btn-sm btn-outline-secondary" @onclick="LoadAsync">Refresh</button>
+                        <button class="btn btn-sm btn-icon btn-outline-secondary" title="Refresh" @onclick="LoadAsync"><Icon Name="refresh" Size="16" /><span class="btn-label">Refresh</span></button>
                     </div>
                     @if (problem is not null)
                     {
@@ -226,18 +226,19 @@ else
                     <h2 class="section-title">What the bridge sent</h2>
                     <div class="section-sub">The last @LogRows reports, newest first.</div>
                 </div>
-                <button class="btn btn-sm btn-outline-secondary" @onclick="LoadAsync">Refresh</button>
+                <button class="btn btn-sm btn-icon btn-outline-secondary" title="Refresh" @onclick="LoadAsync"><Icon Name="refresh" Size="16" /><span class="btn-label">Refresh</span></button>
             </div>
-            <div class="table-responsive" style="max-height: 60vh">
-                <table class="table table-hover align-middle mb-0">
+            <div class="fold" style="--fold-below: 440">
+            <div class="table-responsive table-scroll">
+                <table class="table table-hover align-middle mb-0 fold-table">
                     <thead class="sticky-top"><tr><th>When</th><th>From</th><th>Result</th></tr></thead>
                     <tbody>
                         @foreach (var l in _log)
                         {
                             <tr>
-                                <td class="text-nowrap">@l.At.ToString("dd-MMM h:mm:ss tt")</td>
-                                <td class="text-nowrap small text-muted">@l.FromAddress</td>
-                                <td class="small @(l.Success ? "" : "text-danger")">@l.Text</td>
+                                <td class="text-nowrap cell-main">@l.At.ToString("dd-MMM h:mm:ss tt")</td>
+                                <td class="text-nowrap small text-muted" data-label="From">@l.FromAddress</td>
+                                <td class="small cell-wide @(l.Success ? "" : "text-danger")">@l.Text</td>
                             </tr>
                         }
                         @if (_log.Count == 0)
@@ -246,6 +247,7 @@ else
                         }
                     </tbody>
                 </table>
+            </div>
             </div>
         </div>
     </div>

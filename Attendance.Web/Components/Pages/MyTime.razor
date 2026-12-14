@@ -112,20 +112,23 @@ else
                             <button class="btn btn-primary" @onclick="AddHalfDayAsync">Add half day</button>
                         </div>
                     }
-                    <div class="table-responsive">
-                        <table class="table table-hover align-middle mb-0">
+                    <div class="table-responsive fold" style="--fold-below: 440">
+                        <table class="table table-hover align-middle mb-0 fold-table">
                             <thead><tr><th>Date</th><th>Working time</th><th></th></tr></thead>
                             <tbody>
                                 @foreach (var half in _halfDays)
                                 {
                                     <tr>
-                                        <td class="text-nowrap">@half.Day.ToString("ddd, dd-MMM-yyyy")</td>
-                                        <td><span class="badge-soft info">Half day</span> <span class="ms-1">@half.Time.Text</span></td>
-                                        <td class="text-end">
-                                            @if (canChange && half.Day >= Settings.Today)
-                                            {
-                                                <button class="btn btn-sm btn-outline-danger" @onclick="() => RemoveHalfDayAsync(half)">Remove</button>
-                                            }
+                                        <td class="text-nowrap cell-main">@half.Day.ToString("ddd, dd-MMM-yyyy")</td>
+                                        <td class="cell-wide"><span class="badge-soft info">Half day</span> <span class="ms-1">@half.Time.Text</span></td>
+                                        <td class="cell-actions">
+                                            <div class="row-actions">
+                                                @if (canChange && half.Day >= Settings.Today)
+                                                {
+                                                    <button class="btn btn-sm btn-icon btn-outline-danger" title="Remove this half day"
+                                                            @onclick="() => RemoveHalfDayAsync(half)"><Icon Name="trash" Size="16" /><span class="btn-label">Remove</span></button>
+                                                }
+                                            </div>
                                         </td>
                                     </tr>
                                 }

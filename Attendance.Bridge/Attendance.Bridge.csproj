@@ -4,6 +4,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- 1.1.0: blocks people on the machine (the website's People page). -->
+    <Version>1.1.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
