@@ -44,7 +44,7 @@ Other sign-in rules:
 
 ## 1. Put the website online
 
-You need a host that runs ASP.NET Core (.NET 11), such as a Windows host with IIS, Azure App Service, or a Linux VPS. It must use **https**.
+You need a host that runs ASP.NET Core (.NET 11), such as a Windows host with IIS, Azure App Service, or a Linux VPS. It should use **https**: over plain http the site and the bridge still work, but passwords, the bridge key and the punches travel unprotected.
 
 ```powershell
 dotnet publish Attendance.Web -c Release -o publish\web
@@ -110,7 +110,9 @@ dotnet publish Attendance.Bridge -c Release -r win-x64 --self-contained -o publi
 
 **Try it without installing.** Double-click `Attendance.Bridge.exe`. It runs in a window until you close it. Do not run it this way while the service is running: both would want the same port.
 
-**HTTP or HTTPS.** The bridge answers both on the same port, so the machine's HTTPS setting can be on or off. For HTTPS it uses its own certificate (`App_Data\bridge-https.pfx`, made on the first start, valid 10 years). Machines do not check certificates, so nothing else is needed.
+**Website on http or https.** `ServerUrl` may start with `https://` or `http://` (bridge 1.1.1 or later). Use `https://` whenever the website has it. With `http://` the bridge works, but the key and the punches cross the internet unprotected, and the bridge's page says so in orange.
+
+**Machine on HTTP or HTTPS.** The bridge answers both on the same port, so the machine's HTTPS setting can be on or off. For HTTPS it uses its own certificate (`App_Data\bridge-https.pfx`, made on the first start, valid 10 years). Machines do not check certificates, so nothing else is needed.
 
 ## 3. Point the machine at the bridge
 
@@ -222,7 +224,7 @@ dotnet test
 
 - The website runs on `http://localhost:5300` and the bridge on port 8085.
 - Put this PC's own values (the bridge's `ServerUrl`/`ApiKey`/`Port`, a `SuperAdmin:Password`) in `appsettings.Local.json` next to `appsettings.json`. It overrides `appsettings.json`, and it is never committed (`.gitignore`) or published.
-- For local testing, the bridge accepts `http://localhost:…` as its ServerUrl. Any other address must be https.
+- The bridge accepts an `http://` or `https://` ServerUrl. `http://localhost:…` is fine for local testing; any other `http://` address works but shows the warning described in section 2.
 
 After changing `Data/Models.cs`, add a migration:
 

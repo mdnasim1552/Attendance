@@ -39,18 +39,22 @@ app.MapMachine();
 await app.Services.GetRequiredService<LocalStore>().QueueCommandAsync(MachineProtocol.InfoCommand, DateTime.Now);
 
 app.Logger.LogInformation("Waiting for the attendance machine on port {Port} (http or HTTPS)", port);
+if (app.Services.GetRequiredService<IOptions<BridgeOptions>>().Value.Warning() is { } unsafeSetting)
+    app.Logger.LogWarning("{Warning}", unsafeSetting);
 
 // A small status page for the office network: http(s)://this-pc:port/
 app.MapGet("/", async (LocalStore store, IOptions<BridgeOptions> options) =>
 {
     string Value(string? v) => System.Net.WebUtility.HtmlEncode(v ?? "—");
     var problem = options.Value.Problem() ?? await store.GetAsync(StateKeys.LastError);
+    var warning = options.Value.Warning();
     var blocks = (await store.GetBlocksAsync()).Values.Where(b => b.Status != MachineBlock.Restored).ToList();
     var html = $"""
         <!DOCTYPE html><html><head><meta charset="utf-8"><title>Attendance Bridge</title>
-        <style>body{"{"}font-family:Segoe UI,Arial;margin:2rem;color:#1f2937{"}"} td{"{"}padding:.3rem 1rem .3rem 0{"}"} .bad{"{"}color:#b91c1c{"}"} .ok{"{"}color:#047857{"}"}</style></head>
+        <style>body{"{"}font-family:Segoe UI,Arial;margin:2rem;color:#1f2937{"}"} td{"{"}padding:.3rem 1rem .3rem 0{"}"} .bad{"{"}color:#b91c1c{"}"} .ok{"{"}color:#047857{"}"} .warn{"{"}color:#b45309{"}"}</style></head>
         <body><h2>Attendance Bridge {Forwarder.Version}</h2>
         <p class="{(problem is null ? "ok" : "bad")}">{(problem is null ? "Working." : Value(problem))}</p>
+        {(warning is null ? "" : $"<p class=\"warn\">{Value(warning)}</p>")}
         <table>
         <tr><td>Website</td><td>{Value(options.Value.ServerUrl)}</td></tr>
         <tr><td>Machine serial number</td><td>{Value(await store.GetAsync(StateKeys.MachineSerial))}</td></tr>

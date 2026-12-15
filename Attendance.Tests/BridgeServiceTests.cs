@@ -297,7 +297,10 @@ public sealed class BridgeServiceTests : IDisposable
 
     [Theory]
     [InlineData("", "k", "Set ServerUrl and ApiKey")]
-    [InlineData("http://attendance.example.com", "k", "ServerUrl must start with https://")]
+    [InlineData("https://attendance.example.com", "", "Set ServerUrl and ApiKey")]
+    [InlineData("attendance.example.com", "k", "ServerUrl must be the website's address")]
+    [InlineData("ftp://attendance.example.com", "k", "ServerUrl must be the website's address")]
+    [InlineData("http://attendance.example.com", "k", null)]
     [InlineData("http://localhost:5300", "k", null)]
     [InlineData("https://attendance.example.com", "k", null)]
     public void Settings_are_checked(string url, string key, string? problem)
@@ -307,6 +310,19 @@ public sealed class BridgeServiceTests : IDisposable
             Assert.Null(result);
         else
             Assert.StartsWith(problem, result);
+    }
+
+    [Theory]
+    [InlineData("http://attendance.example.com", true)]
+    [InlineData("http://localhost:5300", false)]
+    [InlineData("https://attendance.example.com", false)]
+    [InlineData("", false)]
+    public void An_http_website_works_but_is_warned_about(string url, bool warned)
+    {
+        var settings = new BridgeOptions { ServerUrl = url, ApiKey = "k" };
+        Assert.Equal(warned, settings.Warning() is not null);
+        if (warned)
+            Assert.Null(settings.Problem());
     }
 
     private sealed record SentRequest(string Url, string? Key, JsonElement Body);

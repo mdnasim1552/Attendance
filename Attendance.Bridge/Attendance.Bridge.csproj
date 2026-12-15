@@ -5,7 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- 1.1.0: blocks people on the machine (the website's People page). -->
-    <Version>1.1.0</Version>
+    <!-- 1.1.1: the website (ServerUrl) may be http as well as https; http shows a warning. -->
+    <Version>1.1.1</Version>
   </PropertyGroup>
 
   <ItemGroup>

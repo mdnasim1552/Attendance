@@ -28,10 +28,17 @@ public sealed class BridgeOptions
             return "Set ServerUrl and ApiKey in appsettings.json (Bridge section), then restart the service.";
         if (!Uri.TryCreate(ServerUrl.Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
             return "ServerUrl must be the website's address, like https://attendance.myoffice.com";
-        if (uri.Scheme == "http" && !uri.IsLoopback)
-            return "ServerUrl must start with https:// (over http the key and the punches travel unprotected).";
         return null;
     }
+
+    /// <summary>
+    /// Something that works but is not safe, or null. The website may be http or https; over http (other than this
+    /// PC itself) the key and the punches cross the internet unprotected.
+    /// </summary>
+    public string? Warning() =>
+        Uri.TryCreate(ServerUrl?.Trim(), UriKind.Absolute, out var uri) && uri.Scheme == "http" && !uri.IsLoopback
+            ? "ServerUrl is http://, so the key and the punches travel unprotected. Use https:// when the website has it."
+            : null;
 }
 
 /// <summary>Keys of the bridge's status values (LocalStore state table).</summary>
