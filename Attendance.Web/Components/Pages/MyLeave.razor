@@ -1,5 +1,6 @@
 @page "/my-leave"
 @attribute [Authorize(Roles = Roles.Staff)]
+@inject HolidayService Holidays
 @inject ScheduleService Schedule
 @inject LeaveService Leave
 @inject SettingsService Settings
@@ -23,7 +24,7 @@
 <div class="card">
     <div class="card-body">
         <h2 class="section-title">Ask for leave</h2>
-        <div class="section-sub">For one day, leave "To" the same as "From". Half a day is the first or second half of your working time.</div>
+        <div class="section-sub">For one day, leave "To" the same as "From". @(Leave.CountsDaysOff ? "" : "Days off and holidays inside a leave are not counted.") Half a day is the first or second half of your working time.</div>
         <div class="filters">
             <div class="field">
                 <label class="field-label" for="ml-type">Kind of leave</label>
@@ -78,7 +79,7 @@
                         {
                             <tr @key="r.Id">
                                 <td class="text-nowrap cell-main">@LeaveService.DatesText(r.From, r.To)</td>
-                                <td class="text-end" data-label="Days">@r.Days</td>
+                                <td class="text-end" data-label="Days">@Days(r)</td>
                                 <td data-label="Kind">@r.Kind</td>
                                 <td class="cell-wide" data-label="Reason">@(string.IsNullOrEmpty(r.Reason) ? "—" : r.Reason)</td>
                                 <td class="cell-status">
@@ -119,7 +120,7 @@
                     {
                         <tr @key="(r.From, r.Part)">
                             <td class="text-nowrap fw-semibold">@LeaveService.DatesText(r.From, r.To)</td>
-                            <td class="text-end">@LeavePart.DaysText(r.Days)</td>
+                            <td class="text-end">@LeavePart.DaysText(Days(r))</td>
                             <td><span class="badge-soft info">@r.Kind</span></td>
                         </tr>
                     }
@@ -135,6 +136,9 @@
 
     private int _userId;
     private string? _type;
+
+    private double Days(LeaveRun r) => Leave.Count(r.From, r.To, r.Part, Holidays);
+    private double Days(LeaveRequest r) => Leave.Count(r.From, r.To, r.Part, Holidays);
     private int _part;
 
     /// <summary>"Leave 8:00 AM – 12:00 PM. You work 12:00 PM – 4:00 PM that day."</summary>
@@ -153,10 +157,10 @@
     private List<LeaveRequest> Mine => Leave.Requests.Where(r => r.UserId == _userId).OrderByDescending(r => r.AskedAt).Take(50).ToList();
 
     /// <summary>"5 days: Sick leave 2, Casual leave 3."</summary>
-    private static string Totals(List<LeaveRun> runs)
+    private string Totals(List<LeaveRun> runs)
     {
-        var days = runs.Sum(r => r.Days);
-        return $"{LeavePart.DaysText(days)}: {string.Join(", ", runs.GroupBy(r => r.Type).Select(g => $"{g.Key} {g.Sum(r => r.Days)}"))}.";
+        var days = runs.Sum(r => Days(r));
+        return $"{LeavePart.DaysText(days)}: {string.Join(", ", runs.GroupBy(r => r.Type).Select(g => $"{g.Key} {g.Sum(r => Days(r))}"))}.";
     }
 
     protected override async Task OnInitializedAsync()

@@ -633,6 +633,27 @@ public class BridgeTests
     }
 
     [Fact]
+    public async Task Days_off_and_holidays_inside_a_leave_count_only_when_the_office_says_so()
+    {
+        using var app = new TestApp(); // Friday is the weekly day off
+        DateTime Dec(int day) => new(2026, 12, day);
+        Assert.Null(await app.Holidays.AddHolidayAsync(Dec(7), Dec(7), "Test holiday"));
+
+        Assert.False(app.Leave.CountsDaysOff);
+        Assert.Equal(8, app.Leave.Count(Dec(1), Dec(10), LeavePart.Whole, app.Holidays)); // without Friday the 4th and the holiday
+        Assert.Equal(0.5, app.Leave.Count(Dec(8), Dec(8), LeavePart.First, app.Holidays));
+        Assert.Equal(0, app.Leave.Count(Dec(4), Dec(4), LeavePart.First, app.Holidays));
+
+        await app.Leave.SaveCountsDaysOffAsync(true);
+        Assert.Equal(10, app.Leave.Count(Dec(1), Dec(10), LeavePart.Whole, app.Holidays));
+        Assert.Equal(0.5, app.Leave.Count(Dec(4), Dec(4), LeavePart.First, app.Holidays));
+
+        var restarted = new LeaveService(app);
+        await restarted.LoadAsync();
+        Assert.True(restarted.CountsDaysOff);
+    }
+
+    [Fact]
     public async Task Staff_ask_for_leave_and_an_admin_decides()
     {
         using var app = new TestApp(); // "now" is Thursday 10 Dec 10:00

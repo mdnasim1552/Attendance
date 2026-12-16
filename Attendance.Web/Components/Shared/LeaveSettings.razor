@@ -1,3 +1,4 @@
+@inject HolidayService Holidays
 @inject ScheduleService Schedule
 @inject LeaveService Leave
 @inject AccountService Accounts
@@ -29,7 +30,7 @@
                             <tr @key="r.Id">
                                 <td class="cell-main"><PersonCell Name="@(person?.Name ?? "Removed person")" Code="@(person?.Login ?? "")" /></td>
                                 <td class="text-nowrap" data-label="Dates">@LeaveService.DatesText(r.From, r.To)</td>
-                                <td class="text-end" data-label="Days">@r.Days</td>
+                                <td class="text-end" data-label="Days">@Days(r)</td>
                                 <td data-label="Kind"><span class="badge-soft info">@r.Kind</span></td>
                                 <td class="cell-wide" data-label="Reason">@(string.IsNullOrEmpty(r.Reason) ? "—" : r.Reason)</td>
                                 <td class="cell-wide" data-label="Note">
@@ -70,6 +71,20 @@
                 </table>
             </details>
         }
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-body">
+        <div class="form-check mb-0">
+            <input id="l-count" type="checkbox" class="form-check-input" checked="@Leave.CountsDaysOff" @onchange="CountAsync" />
+            <label class="form-check-label fw-semibold" for="l-count">Count weekly days off and holidays as leave days</label>
+        </div>
+        <div class="section-sub mb-0 mt-1">
+            @(Leave.CountsDaysOff
+                ? "Every day of a leave counts: 10 days in a row are 10 days of leave, also with a weekend or holiday inside."
+                : $"Days off ({Holidays.OffDaysText}) and holidays inside a leave are skipped: 10 days in a row with two days off inside are 8 days of leave.")
+        </div>
     </div>
 </div>
 
@@ -164,7 +179,7 @@
         <div class="d-flex flex-wrap align-items-start gap-2 mb-2">
             <div class="me-auto">
                 <h2 class="section-title">Leave given in @_year</h2>
-                <div class="section-sub">@(Shown.Count == 0 ? "None." : $"{LeavePart.DaysText(Shown.Sum(r => r.Days))} in {Shown.Count} {(Shown.Count == 1 ? "line" : "lines")}.")</div>
+                <div class="section-sub">@(Shown.Count == 0 ? "None." : $"{LeavePart.DaysText(Shown.Sum(r => Days(r)))} in {Shown.Count} {(Shown.Count == 1 ? "line" : "lines")}.")</div>
             </div>
             <select class="form-select" style="width: 15rem" aria-label="Person" @bind="_filterUser">
                 <option value="0">Everyone</option>
@@ -194,7 +209,7 @@
                                 <td class="cell-main"><PersonCell Name="@(person?.Name ?? "Removed person")" Code="@(person?.Login ?? "")" /></td>
                                 <td class="text-nowrap" data-label="From">@r.From.ToString("ddd, dd-MMM-yyyy")</td>
                                 <td class="text-nowrap" data-label="To">@r.To.ToString("ddd, dd-MMM-yyyy")</td>
-                                <td class="text-end" data-label="Days">@r.Days</td>
+                                <td class="text-end" data-label="Days">@Days(r)</td>
                                 <td class="cell-status"><span class="badge-soft info">@r.Kind</span></td>
                                 <td class="cell-actions">
                                     <div class="row-actions">
@@ -242,6 +257,15 @@
     private List<UserRow> _staff = [];
     private int _userId;
     private string? _type;
+
+    private double Days(LeaveRun r) => Leave.Count(r.From, r.To, r.Part, Holidays);
+    private double Days(LeaveRequest r) => Leave.Count(r.From, r.To, r.Part, Holidays);
+
+    private async Task CountAsync(ChangeEventArgs e)
+    {
+        await Leave.SaveCountsDaysOffAsync(e.Value is true);
+        Show(null, Leave.CountsDaysOff ? "Days off and holidays now count as leave days." : "Days off and holidays are now skipped when counting leave.");
+    }
     private int _part;
 
     /// <summary>"Leave 8:00 AM – 12:00 PM. Works 12:00 PM – 4:00 PM that day."</summary>

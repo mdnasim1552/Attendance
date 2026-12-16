@@ -88,6 +88,35 @@ public class LeaveService(IDbContextFactory<AttendanceDbContext> dbFactory)
     private const string TypesKey = "LeaveTypes";
     private const string Prefix = "Leave:";
     private const string RequestPrefix = "LeaveRequest:";
+    private const string CountKey = "LeaveCountsDaysOff";
+
+    private volatile bool _countsDaysOff;
+
+    /// <summary>
+    /// True when weekly days off and holidays inside a leave count as leave days (1 to 10 December is 10 days);
+    /// false, as at first, when they are skipped (8 days with a Friday and a Saturday off).
+    /// </summary>
+    public bool CountsDaysOff => _countsDaysOff;
+
+    public async Task SaveCountsDaysOffAsync(bool counts)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        await SetAsync(db, CountKey, counts ? "1" : "0");
+        await db.SaveChangesAsync();
+        _countsDaysOff = counts;
+    }
+
+    /// <summary>How many days of leave these dates are: see <see cref="CountsDaysOff"/>. Half a day is 0.5.</summary>
+    public double Count(DateTime from, DateTime to, int part, HolidayService holidays)
+    {
+        var days = 0;
+        for (var day = from.Date; day <= to.Date; day = day.AddDays(1))
+        {
+            if (_countsDaysOff || holidays.IsWorkingDay(day))
+                days++;
+        }
+        return part == LeavePart.Whole ? days : days * 0.5;
+    }
     public const int MaxReasonLength = 200;
     public const int MaxDaysAtOnce = 60;
     public const int MaxTypeLength = 40;
@@ -200,7 +229,7 @@ public class LeaveService(IDbContextFactory<AttendanceDbContext> dbFactory)
     public async Task LoadAsync()
     {
         await using var db = await dbFactory.CreateDbContextAsync();
-        var rows = await db.Settings.AsNoTracking().Where(s => s.Key == TypesKey || s.Key.StartsWith(Prefix) || s.Key.StartsWith(RequestPrefix)).ToListAsync();
+        var rows = await db.Settings.AsNoTracking().Where(s => s.Key == TypesKey || s.Key == CountKey || s.Key.StartsWith(Prefix) || s.Key.StartsWith(RequestPrefix)).ToListAsync();
         var days = new Dictionary<(int, DateTime), LeaveDay>();
         var requests = new List<LeaveRequest>();
         foreach (var row in rows)
@@ -215,6 +244,11 @@ public class LeaveService(IDbContextFactory<AttendanceDbContext> dbFactory)
                 catch (System.Text.Json.JsonException)
                 {
                 }
+                continue;
+            }
+            if (row.Key == CountKey)
+            {
+                _countsDaysOff = row.Value == "1";
                 continue;
             }
             if (row.Key == TypesKey)
