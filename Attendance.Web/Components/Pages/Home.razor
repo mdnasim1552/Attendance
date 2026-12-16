@@ -3,6 +3,7 @@
 @inject SettingsService Settings
 @inject BridgeService Bridge
 @inject AccessService Access
+@inject LeaveService Leave
 
 @* Whoever sees everyone: today at the office. Staff: their own month and last visits, and today's visits of the people they may see.
    The tables fold into cards on a small screen (app.css, "Tables that fold into cards"). *@
@@ -33,6 +34,13 @@ else if (_viewer.SeesEveryone)
     var problem = _bridgeLoaded ? BridgeHealth.Problem(_bridge, Settings.Now) : null;
     var inside = _today.Count(v => v.CheckOut is null);
     var people = _today.Select(v => v.UserId).Distinct().Count();
+    @if (_viewer.IsSuperAdmin && Leave.Waiting.Count > 0)
+    {
+        <div class="alert alert-info">
+            @Leave.Waiting.Count leave @(Leave.Waiting.Count == 1 ? "request is" : "requests are") waiting for approval.
+            <a href="admin/settings?tab=leave">Open Leave</a>
+        </div>
+    }
     @if (problem is not null)
     {
         <div class="alert alert-warning">@problem <a href="admin/settings?tab=machine">Open Settings</a></div>

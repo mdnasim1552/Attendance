@@ -4,6 +4,7 @@
 @layout AccountLayout
 @using Microsoft.AspNetCore.Authentication
 @using Microsoft.AspNetCore.Authentication.Cookies
+@inject AccessService Access
 @inject AccountService Accounts
 @inject NavigationManager Nav
 
@@ -55,7 +56,7 @@
         }
 
         await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
-            AccountService.Principal(user, CookieAuthenticationDefaults.AuthenticationScheme),
+            AccountService.Principal(user, CookieAuthenticationDefaults.AuthenticationScheme, Access.IsAdmin(user.Id)),
             new AuthenticationProperties { IsPersistent = true });
         Nav.NavigateTo(user.MustChangePassword ? "change-password" : SafeReturnUrl());
     }

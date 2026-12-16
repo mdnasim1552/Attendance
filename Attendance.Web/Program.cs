@@ -33,6 +33,7 @@ builder.Services.AddSingleton<SettingsService>();
 builder.Services.AddSingleton<AccessService>();
 builder.Services.AddSingleton<ScheduleService>();
 builder.Services.AddSingleton<HolidayService>();
+builder.Services.AddSingleton<LeaveService>();
 builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<BridgeService>();
 builder.Services.AddSingleton<ReportService>();

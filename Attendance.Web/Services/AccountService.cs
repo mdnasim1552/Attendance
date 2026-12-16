@@ -200,15 +200,22 @@ public class AccountService(IDbContextFactory<AttendanceDbContext> dbFactory, Se
 
     // ---------- Cookies ----------
 
-    public static ClaimsPrincipal Principal(AppUser user, string scheme) => new(new ClaimsIdentity(
-    [
-        new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
-        new Claim(ClaimTypes.Name, user.Name),
-        new Claim(ClaimTypes.Role, user.Role),
-        new Claim("login", user.Login),
-        new Claim(StampClaim, user.SecurityStamp),
-        new Claim(PasswordClaim, user.MustChangePassword ? PasswordMustChange : PasswordSet)
-    ], scheme));
+    /// <summary>The sign-in of a user; <paramref name="admin"/> gives a staff member the admin role too.</summary>
+    public static ClaimsPrincipal Principal(AppUser user, string scheme, bool admin = false)
+    {
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, user.Id.ToString()),
+            new(ClaimTypes.Name, user.Name),
+            new(ClaimTypes.Role, user.Role),
+            new("login", user.Login),
+            new(StampClaim, user.SecurityStamp),
+            new(PasswordClaim, user.MustChangePassword ? PasswordMustChange : PasswordSet)
+        };
+        if (admin && user.IsStaff)
+            claims.Add(new Claim(ClaimTypes.Role, Roles.Admin));
+        return new ClaimsPrincipal(new ClaimsIdentity(claims, scheme));
+    }
 
     /// <summary>The user behind a cookie, if they may still be signed in (not removed, blocked or reset since).</summary>
     public async Task<AppUser?> FindValidAsync(ClaimsPrincipal principal)

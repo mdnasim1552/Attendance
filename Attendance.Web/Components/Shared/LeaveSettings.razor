@@ -1,0 +1,315 @@
+@inject ScheduleService Schedule
+@inject LeaveService Leave
+@inject AccountService Accounts
+@inject SettingsService Settings
+
+@* Settings, Leave tab: the staff's requests to approve or reject, giving a person leave on days, the leave given,
+   and the kinds of leave. *@
+
+@if (_message is not null)
+{
+    <div class="alert @(_messageIsError ? "alert-danger" : "alert-success") py-2">@_message</div>
+}
+
+@{ var waiting = Leave.Waiting; }
+<div class="card mb-3">
+    <div class="card-body">
+        <h2 class="section-title">Requests waiting for approval</h2>
+        <div class="section-sub">@(waiting.Count == 0 ? "None. Staff ask for leave on their My leave page." : "Approving makes the days leave. The note is optional and shown to the person.")</div>
+        @if (waiting.Count > 0)
+        {
+            <div class="fold" style="--fold-below: 900">
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0 fold-table fold-tight">
+                    <thead><tr><th>Person</th><th>Dates</th><th class="text-end">Days</th><th>Kind</th><th>Reason</th><th>Note</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var r in waiting)
+                        {
+                            var person = _staff.FirstOrDefault(s => s.Id == r.UserId);
+                            <tr @key="r.Id">
+                                <td class="cell-main"><PersonCell Name="@(person?.Name ?? "Removed person")" Code="@(person?.Login ?? "")" /></td>
+                                <td class="text-nowrap" data-label="Dates">@LeaveService.DatesText(r.From, r.To)</td>
+                                <td class="text-end" data-label="Days">@r.Days</td>
+                                <td data-label="Kind"><span class="badge-soft info">@r.Kind</span></td>
+                                <td class="cell-wide" data-label="Reason">@(string.IsNullOrEmpty(r.Reason) ? "—" : r.Reason)</td>
+                                <td class="cell-wide" data-label="Note">
+                                    <input class="form-control form-control-sm" placeholder="Optional" maxlength="@LeaveService.MaxReasonLength" aria-label="Note for the person"
+                                           value="@_notes.GetValueOrDefault(r.Id)" @onchange="e => _notes[r.Id] = e.Value?.ToString()" />
+                                </td>
+                                <td class="cell-actions">
+                                    <div class="row-actions">
+                                        <button class="btn btn-sm btn-success" @onclick="() => DecideAsync(r, true, person?.Name)">Approve</button>
+                                        <button class="btn btn-sm btn-outline-danger" @onclick="() => DecideAsync(r, false, person?.Name)">Reject</button>
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            </div>
+        }
+        @{ var decided = Leave.Requests.Where(r => r.Status != LeaveStatus.Waiting).OrderByDescending(r => r.DecidedAt).Take(10).ToList(); }
+        @if (decided.Count > 0)
+        {
+            <details class="mt-3">
+                <summary class="text-muted">The last @decided.Count decided</summary>
+                <table class="table align-middle mb-0 mt-2 small">
+                    <tbody>
+                        @foreach (var r in decided)
+                        {
+                            <tr @key="r.Id">
+                                <td class="fw-semibold">@(_staff.FirstOrDefault(s => s.Id == r.UserId)?.Name ?? "Removed person")</td>
+                                <td class="text-nowrap">@LeaveService.DatesText(r.From, r.To)</td>
+                                <td>@r.Kind</td>
+                                <td><span class="badge-soft @(r.Status == LeaveStatus.Approved ? "good" : "bad")">@r.Status</span></td>
+                                <td class="text-muted">by @r.DecidedBy, @r.DecidedAt?.ToString("dd-MMM h:mm tt")@(string.IsNullOrEmpty(r.Note) ? "" : $": {r.Note}")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </details>
+        }
+    </div>
+</div>
+
+<div class="row g-3">
+    <div class="col-lg-7">
+        <div class="card h-100">
+            <div class="card-body">
+                <h2 class="section-title">Give leave</h2>
+                <div class="section-sub">
+                    On a leave day the person is not counted absent, and a visit they still made that day is left out of every report.
+                    For one day, leave "To" the same as "From".
+                </div>
+                <div class="filters">
+                    <div class="field wide">
+                        <label class="field-label" for="l-person">Person</label>
+                        <select id="l-person" class="form-select" @bind="_userId">
+                            <option value="0">Choose a person</option>
+                            @foreach (var s in _staff)
+                            {
+                                <option value="@s.Id">@s.Login · @s.Name</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label class="field-label" for="l-type">Kind of leave</label>
+                        <select id="l-type" class="form-select" @bind="_type">
+                            @foreach (var type in Leave.Types)
+                            {
+                                <option value="@type">@type</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label class="field-label" for="l-part">How long</label>
+                        <select id="l-part" class="form-select" @bind="_part" @bind:after="() => { if (_part != LeavePart.Whole) _to = _from; }">
+                            <option value="@LeavePart.Whole">Whole day</option>
+                            <option value="@LeavePart.First">First half</option>
+                            <option value="@LeavePart.Second">Second half</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label class="field-label" for="l-from">@(_part == LeavePart.Whole ? "From" : "Day")</label>
+                        <input id="l-from" type="date" class="form-control" @bind="_from" @bind:after="() => { if (_to < _from || _part != LeavePart.Whole) _to = _from; }" />
+                    </div>
+                    <div class="field">
+                        <label class="field-label" for="l-to">To</label>
+                        <input id="l-to" type="date" class="form-control" @bind="_to" disabled="@(_part != LeavePart.Whole)" />
+                    </div>
+                    <button class="btn btn-primary" @onclick="AddAsync">Give leave</button>
+                </div>
+                @if (_part != LeavePart.Whole && _userId != 0)
+                {
+                    <div class="section-sub mt-2 mb-0">@HalfText()</div>
+                }
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-5">
+        <div class="card h-100">
+            <div class="card-body">
+                <h2 class="section-title">Kinds of leave</h2>
+                <div class="section-sub">Removing a kind does not change leave already given.</div>
+                <table class="table align-middle mb-3">
+                    <tbody>
+                        @foreach (var type in Leave.Types)
+                        {
+                            <tr @key="type">
+                                <td class="fw-semibold">@type</td>
+                                <td class="text-end">
+                                    <button class="btn btn-sm btn-icon btn-outline-danger" title="Remove @type"
+                                            @onclick="() => RemoveTypeAsync(type)"><Icon Name="trash" Size="16" /><span class="btn-label">Remove</span></button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <div class="filters">
+                    <div class="field wide">
+                        <label class="field-label" for="l-new">Add a kind</label>
+                        <input id="l-new" class="form-control" placeholder="Maternity leave" maxlength="@LeaveService.MaxTypeLength" @bind="_newType" />
+                    </div>
+                    <button class="btn btn-outline-primary" @onclick="AddTypeAsync">Add</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-body">
+        <div class="d-flex flex-wrap align-items-start gap-2 mb-2">
+            <div class="me-auto">
+                <h2 class="section-title">Leave given in @_year</h2>
+                <div class="section-sub">@(Shown.Count == 0 ? "None." : $"{LeavePart.DaysText(Shown.Sum(r => r.Days))} in {Shown.Count} {(Shown.Count == 1 ? "line" : "lines")}.")</div>
+            </div>
+            <select class="form-select" style="width: 15rem" aria-label="Person" @bind="_filterUser">
+                <option value="0">Everyone</option>
+                @foreach (var s in _staff)
+                {
+                    <option value="@s.Id">@s.Login · @s.Name</option>
+                }
+            </select>
+            <select class="form-select" style="width: 7rem" aria-label="Year" @bind="_year">
+                @foreach (var year in Years)
+                {
+                    <option value="@year">@year</option>
+                }
+            </select>
+        </div>
+        @if (Shown.Count > 0)
+        {
+            <div class="fold" style="--fold-below: 560">
+            <div class="table-responsive table-scroll">
+                <table class="table table-hover align-middle mb-0 fold-table fold-tight">
+                    <thead class="sticky-top"><tr><th>Person</th><th>From</th><th>To</th><th class="text-end">Days</th><th>Kind</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var r in Shown)
+                        {
+                            var person = _staff.FirstOrDefault(s => s.Id == r.UserId);
+                            <tr @key="(r.UserId, r.From, r.Part)">
+                                <td class="cell-main"><PersonCell Name="@(person?.Name ?? "Removed person")" Code="@(person?.Login ?? "")" /></td>
+                                <td class="text-nowrap" data-label="From">@r.From.ToString("ddd, dd-MMM-yyyy")</td>
+                                <td class="text-nowrap" data-label="To">@r.To.ToString("ddd, dd-MMM-yyyy")</td>
+                                <td class="text-end" data-label="Days">@r.Days</td>
+                                <td class="cell-status"><span class="badge-soft info">@r.Kind</span></td>
+                                <td class="cell-actions">
+                                    <div class="row-actions">
+                                        <button class="btn btn-sm btn-icon btn-outline-danger" title="Remove this leave"
+                                                @onclick="() => RemoveAsync(r, person?.Name)"><Icon Name="trash" Size="16" /><span class="btn-label">Remove</span></button>
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> State { get; set; } = default!;
+
+    private string? _message;
+    private bool _messageIsError;
+    private readonly Dictionary<string, string?> _notes = [];
+
+    /// <summary>Called after a request was decided, so the page can show the new number of waiting requests.</summary>
+    [Parameter]
+    public EventCallback Decided { get; set; }
+
+    private async Task DecideAsync(LeaveRequest request, bool approve, string? name)
+    {
+        var user = (await State).User;
+        var by = user.Identity?.Name ?? "Admin";
+        var me = int.TryParse(user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var id) ? id : 0;
+        var error = await Leave.DecideAsync(request.Id, approve, by, _notes.GetValueOrDefault(request.Id), Settings.Now, me);
+        Show(error, approve ? $"Approved: {name} has {request.Type} on {LeaveService.DatesText(request.From, request.To)}." : $"Rejected {name}'s request.");
+        if (error is null)
+        {
+            _notes.Remove(request.Id);
+            _year = approve ? request.From.Year : _year;
+            await Decided.InvokeAsync();
+        }
+    }
+
+    private List<UserRow> _staff = [];
+    private int _userId;
+    private string? _type;
+    private int _part;
+
+    /// <summary>"Leave 8:00 AM – 12:00 PM. Works 12:00 PM – 4:00 PM that day."</summary>
+    private string HalfText()
+    {
+        var usual = Schedule.UsualFor(_userId, _from);
+        var halves = Schedule.Current.HalfDays;
+        return $"Leave {LeavePart.Off(usual, _part, halves).Text}. Works {LeavePart.Work(usual, _part, halves).Text} that day: late and early are judged against that.";
+    }
+    private DateTime _from;
+    private DateTime _to;
+    private string? _newType;
+    private int _year;
+    private int _filterUser;
+
+    private List<LeaveRun> Shown => Leave.Runs(new DateTime(_year, 1, 1), new DateTime(_year, 12, 31), _filterUser == 0 ? null : _filterUser);
+
+    /// <summary>The years to choose from: those with leave, this year and the next.</summary>
+    private List<int> Years => Leave.Years().Append(Settings.Today.Year).Append(Settings.Today.Year + 1).Append(_year).Distinct().Order().ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _from = _to = Settings.Today;
+        _year = Settings.Today.Year;
+        _type = Leave.Types[0];
+        _staff = (await Accounts.GetUsersAsync(null)).Where(u => u.Role == Roles.Staff).OrderBy(u => u.Login).ToList();
+    }
+
+    private async Task AddAsync()
+    {
+        var name = _staff.FirstOrDefault(s => s.Id == _userId)?.Name;
+        if (_part != LeavePart.Whole)
+            _to = _from;
+        var error = await Leave.AddAsync(_userId, _from, _to, _type, _part);
+        Show(error, _from.Date == _to.Date ? $"{name}: {_type}{LeavePart.Suffix(_part)} on {_from:dd-MMM-yyyy}." : $"{name}: {_type} from {_from:dd-MMM} to {_to:dd-MMM-yyyy}.");
+        if (error is null)
+            _year = _from.Year;
+    }
+
+    private async Task RemoveAsync(LeaveRun run, string? name)
+    {
+        await Leave.RemoveAsync(run.UserId, run.From, run.To);
+        Show(null, $"Removed {name}'s {run.Type} ({run.From:dd-MMM}{(run.Days > 1 ? $" to {run.To:dd-MMM}" : "")}): ordinary {(run.Days > 1 ? "days" : "day")} again.");
+    }
+
+    private async Task AddTypeAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_newType))
+        {
+            Show("Type the name of the kind of leave.", "");
+            return;
+        }
+        var name = _newType.Trim();
+        if (await SaveTypesAsync(Leave.Types.Append(name), $"Added {name}."))
+            _newType = null;
+    }
+
+    private Task RemoveTypeAsync(string type) => SaveTypesAsync(Leave.Types.Where(t => t != type), $"Removed {type}.");
+
+    private async Task<bool> SaveTypesAsync(IEnumerable<string> types, string done)
+    {
+        var error = await Leave.SaveTypesAsync(types.ToList());
+        Show(error, done);
+        if (!Leave.Types.Contains(_type))
+            _type = Leave.Types[0];
+        return error is null;
+    }
+
+    private void Show(string? error, string done) =>
+        (_message, _messageIsError) = error is null ? (done, false) : (error, true);
+}

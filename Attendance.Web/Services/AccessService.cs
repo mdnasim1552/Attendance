@@ -23,9 +23,39 @@ public class AccessService(IDbContextFactory<AttendanceDbContext> dbFactory)
     private const string KeyPrefix = "Access:";
     private const string EveryoneValue = "*";
     private const string HiddenKey = "HiddenFromReports";
+    private const string AdminsKey = "Admins";
 
     private readonly ConcurrentDictionary<int, AccessRule> _rules = new();
     private volatile IReadOnlySet<int> _hidden = new HashSet<int>();
+
+    private volatile IReadOnlySet<int> _admins = new HashSet<int>();
+
+    /// <summary>True for a staff member the super admin made an admin (Settings row "Admins": "3,5").</summary>
+    public bool IsAdmin(int userId) => _admins.Contains(userId);
+
+    /// <summary>
+    /// Makes a staff member an admin, or an ordinary staff member again. They are signed out, so the change counts
+    /// from their next sign-in. Returns an error text, or null when saved.
+    /// </summary>
+    public async Task<string?> SetAdminAsync(int userId, bool admin)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId && u.Role == Roles.Staff);
+        if (user is null)
+            return "Choose a staff member.";
+        var all = new HashSet<int>(_admins);
+        if (admin ? !all.Add(userId) : !all.Remove(userId))
+            return null;
+        var value = string.Join(',', all.Order());
+        if (await db.Settings.FindAsync(AdminsKey) is { } row)
+            row.Value = value;
+        else
+            db.Settings.Add(new Setting { Key = AdminsKey, Value = value });
+        user.SecurityStamp = Guid.NewGuid().ToString("N");
+        await db.SaveChangesAsync();
+        _admins = all;
+        return null;
+    }
 
     /// <summary>The people hidden from every report, the dashboard and the Attendance page.</summary>
     public IReadOnlySet<int> Hidden => _hidden;
@@ -70,6 +100,7 @@ public class AccessService(IDbContextFactory<AttendanceDbContext> dbFactory)
             if (int.TryParse(row.Key.AsSpan(KeyPrefix.Length), out var userId) && Parse(row.Value) is { IsOwnOnly: false } rule)
                 _rules[userId] = rule;
         }
+        _admins = Ids(await db.Settings.AsNoTracking().Where(s => s.Key == AdminsKey).Select(s => s.Value).FirstOrDefaultAsync() ?? "");
         _hidden = Ids(await db.Settings.AsNoTracking().Where(s => s.Key == HiddenKey).Select(s => s.Value).FirstOrDefaultAsync() ?? "");
     }
 

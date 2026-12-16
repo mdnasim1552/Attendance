@@ -1,0 +1,184 @@
+@page "/my-leave"
+@attribute [Authorize(Roles = Roles.Staff)]
+@inject ScheduleService Schedule
+@inject LeaveService Leave
+@inject SettingsService Settings
+
+@* A staff member asks for leave here; an admin approves or rejects it (Settings, Leave). Also their leave of the year. *@
+
+<PageTitle>My leave</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">My leave</h1>
+        <p class="page-subtitle">Ask for leave here. It counts once the office's admin approves it.</p>
+    </div>
+</div>
+
+@if (_message is not null)
+{
+    <div class="alert @(_messageIsError ? "alert-danger" : "alert-success") py-2">@_message</div>
+}
+
+<div class="card">
+    <div class="card-body">
+        <h2 class="section-title">Ask for leave</h2>
+        <div class="section-sub">For one day, leave "To" the same as "From". Half a day is the first or second half of your working time.</div>
+        <div class="filters">
+            <div class="field">
+                <label class="field-label" for="ml-type">Kind of leave</label>
+                <select id="ml-type" class="form-select" @bind="_type">
+                    @foreach (var type in Leave.Types)
+                    {
+                        <option value="@type">@type</option>
+                    }
+                </select>
+            </div>
+            <div class="field">
+                <label class="field-label" for="ml-part">How long</label>
+                <select id="ml-part" class="form-select" @bind="_part" @bind:after="() => { if (_part != LeavePart.Whole) _to = _from; }">
+                    <option value="@LeavePart.Whole">Whole day</option>
+                    <option value="@LeavePart.First">First half</option>
+                    <option value="@LeavePart.Second">Second half</option>
+                </select>
+            </div>
+            <div class="field">
+                <label class="field-label" for="ml-from">@(_part == LeavePart.Whole ? "From" : "Day")</label>
+                <input id="ml-from" type="date" class="form-control" @bind="_from" @bind:after="() => { if (_to < _from || _part != LeavePart.Whole) _to = _from; }" />
+            </div>
+            <div class="field">
+                <label class="field-label" for="ml-to">To</label>
+                <input id="ml-to" type="date" class="form-control" @bind="_to" disabled="@(_part != LeavePart.Whole)" />
+            </div>
+            <div class="field wide">
+                <label class="field-label" for="ml-reason">Reason (optional)</label>
+                <input id="ml-reason" class="form-control" maxlength="@LeaveService.MaxReasonLength" placeholder="For example: fever" @bind="_reason" />
+            </div>
+            <button class="btn btn-primary" @onclick="AskAsync">Send request</button>
+        </div>
+        @if (_part != LeavePart.Whole)
+        {
+            <div class="section-sub mt-2 mb-0">@HalfText()</div>
+        }
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-body">
+        <h2 class="section-title">My requests</h2>
+        <div class="section-sub">@(Mine.Count == 0 ? "None yet." : "Newest first.")</div>
+        @if (Mine.Count > 0)
+        {
+            <div class="fold" style="--fold-below: 620">
+            <div class="table-responsive table-scroll">
+                <table class="table table-hover align-middle mb-0 fold-table fold-tight">
+                    <thead class="sticky-top"><tr><th>Dates</th><th class="text-end">Days</th><th>Kind</th><th>Reason</th><th>Status</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var r in Mine)
+                        {
+                            <tr @key="r.Id">
+                                <td class="text-nowrap cell-main">@LeaveService.DatesText(r.From, r.To)</td>
+                                <td class="text-end" data-label="Days">@r.Days</td>
+                                <td data-label="Kind">@r.Kind</td>
+                                <td class="cell-wide" data-label="Reason">@(string.IsNullOrEmpty(r.Reason) ? "—" : r.Reason)</td>
+                                <td class="cell-status">
+                                    <span class="badge-soft @(r.Status == LeaveStatus.Approved ? "good" : r.Status == LeaveStatus.Rejected ? "bad" : "warn")">@r.StatusText</span>
+                                    @if (r.DecidedBy is not null)
+                                    {
+                                        <div class="person-sub">by @r.DecidedBy, @r.DecidedAt?.ToString("dd-MMM")@(string.IsNullOrEmpty(r.Note) ? "" : $": {r.Note}")</div>
+                                    }
+                                </td>
+                                <td class="cell-actions">
+                                    @if (r.Status == LeaveStatus.Waiting)
+                                    {
+                                        <div class="row-actions">
+                                            <button class="btn btn-sm btn-outline-danger" @onclick="() => CancelAsync(r)">Cancel request</button>
+                                        </div>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            </div>
+        }
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-body">
+        <h2 class="section-title">My leave in @Settings.Today.Year</h2>
+        @{ var runs = Leave.Runs(new DateTime(Settings.Today.Year, 1, 1), new DateTime(Settings.Today.Year, 12, 31), _userId); }
+        <div class="section-sub">@(runs.Count == 0 ? "None." : Totals(runs))</div>
+        @if (runs.Count > 0)
+        {
+            <table class="table align-middle mb-0">
+                <tbody>
+                    @foreach (var r in runs)
+                    {
+                        <tr @key="(r.From, r.Part)">
+                            <td class="text-nowrap fw-semibold">@LeaveService.DatesText(r.From, r.To)</td>
+                            <td class="text-end">@LeavePart.DaysText(r.Days)</td>
+                            <td><span class="badge-soft info">@r.Kind</span></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+</div>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> State { get; set; } = default!;
+
+    private int _userId;
+    private string? _type;
+    private int _part;
+
+    /// <summary>"Leave 8:00 AM – 12:00 PM. You work 12:00 PM – 4:00 PM that day."</summary>
+    private string HalfText()
+    {
+        var usual = Schedule.UsualFor(_userId, _from);
+        var halves = Schedule.Current.HalfDays;
+        return $"Leave {LeavePart.Off(usual, _part, halves).Text}. You work {LeavePart.Work(usual, _part, halves).Text} that day.";
+    }
+    private DateTime _from;
+    private DateTime _to;
+    private string? _reason;
+    private string? _message;
+    private bool _messageIsError;
+
+    private List<LeaveRequest> Mine => Leave.Requests.Where(r => r.UserId == _userId).OrderByDescending(r => r.AskedAt).Take(50).ToList();
+
+    /// <summary>"5 days: Sick leave 2, Casual leave 3."</summary>
+    private static string Totals(List<LeaveRun> runs)
+    {
+        var days = runs.Sum(r => r.Days);
+        return $"{LeavePart.DaysText(days)}: {string.Join(", ", runs.GroupBy(r => r.Type).Select(g => $"{g.Key} {g.Sum(r => r.Days)}"))}.";
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _userId = int.TryParse((await State).User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var id) ? id : 0;
+        _from = _to = Settings.Today;
+        _type = Leave.Types[0];
+    }
+
+    private async Task AskAsync()
+    {
+        if (_part != LeavePart.Whole)
+            _to = _from;
+        var error = await Leave.RequestAsync(_userId, _from, _to, _type, _reason, Settings.Now, _part);
+        Show(error, "Request sent. You will see here when it is approved.");
+        if (error is null)
+            _reason = null;
+    }
+
+    private async Task CancelAsync(LeaveRequest request) =>
+        Show(await Leave.CancelAsync(request.Id, _userId), "Request cancelled.");
+
+    private void Show(string? error, string done) =>
+        (_message, _messageIsError) = error is null ? (done, false) : (error, true);
+}

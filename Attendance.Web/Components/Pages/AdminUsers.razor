@@ -1,5 +1,5 @@
 @page "/admin/users"
-@attribute [Authorize(Roles = Roles.SuperAdmin)]
+@attribute [Authorize(Roles = Roles.Admins)]
 @inject AccountService Accounts
 @inject SettingsService Settings
 @inject AccessService Access
@@ -23,6 +23,7 @@
             Each person sees their own attendance; with <strong>Access</strong> you choose who may also see other people's.
             <strong>Block sign-in</strong> stops someone using this website; <strong>Block on machine</strong> makes the
             attendance machine refuse their finger and face until you unblock them.
+            <strong>Make admin</strong> (only the super admin can) lets someone see and do everything here.
             <strong>Hide from reports</strong> leaves someone out of the dashboard, Attendance and every report; their punches are still recorded.
         </p>
     </div>
@@ -61,7 +62,7 @@
                 @_users.Count(u => u.Role == Roles.Staff && !u.MustChangePassword) have signed in and chosen a password
             </span>
         </div>
-        <div class="table-responsive fold" style="--fold-below: 1000">
+        <div class="table-responsive fold" style="--fold-below: 1050">
             @* On a small screen each row becomes a card (app.css, "Tables that fold into cards"): data-label is the
                cell's heading there, and the action buttons show their text beside the icon. *@
             <table class="table table-hover align-middle mb-0 fold-table fold-tight">
@@ -81,6 +82,10 @@
                                     @if (u.Role == Roles.SuperAdmin)
                                     {
                                         <span class="badge-soft good">super admin</span>
+                                    }
+                                    @if (Access.IsAdmin(u.Id))
+                                    {
+                                        <span class="badge-soft good" title="Sees and does everything the super admin does, except choosing admins">admin</span>
                                     }
                                     @if (Access.IsHidden(u.Id))
                                     {
@@ -125,7 +130,7 @@
                                 }
                             </td>
                             <td class="text-nowrap" data-label="Can see">
-                                @if (u.Role == Roles.SuperAdmin || Access.For(u.Id).Everyone)
+                                @if (u.Role == Roles.SuperAdmin || Access.IsAdmin(u.Id) || Access.For(u.Id).Everyone)
                                 {
                                     <span class="badge-soft info">Everyone</span>
                                 }
@@ -169,6 +174,19 @@
                                                     @onclick="() => { _confirmReset = u.Id; _confirmMachine = null; }"><Icon Name="key" Size="16" /><span class="btn-label">Reset password</span></button>
                                             <button class="btn btn-sm btn-icon btn-outline-secondary" title="Access: choose whose attendance @u.Name may see"
                                                     @onclick="() => OpenAccessAsync(u)"><Icon Name="eye" Size="16" /><span class="btn-label">Access</span></button>
+                                            @if (_isSuperAdmin)
+                                            {
+                                                @if (Access.IsAdmin(u.Id))
+                                                {
+                                                    <button class="btn btn-sm btn-icon btn-outline-danger" title="Remove admin: an ordinary staff member again"
+                                                            @onclick="() => AdminAsync(u, false)"><Icon Name="shield-off" Size="16" /><span class="btn-label">Remove admin</span></button>
+                                                }
+                                                else
+                                                {
+                                                    <button class="btn btn-sm btn-icon btn-outline-secondary" title="Make admin: lets them see and do everything here, like you"
+                                                            @onclick="() => AdminAsync(u, true)"><Icon Name="shield" Size="16" /><span class="btn-label">Make admin</span></button>
+                                                }
+                                            }
                                             @if (Access.IsHidden(u.Id))
                                             {
                                                 <button class="btn btn-sm btn-icon btn-outline-success" title="Show in reports: puts them back in every report, with all their attendance"
@@ -309,7 +327,22 @@
     private string? _bridgeProblem;
     private CancellationTokenSource? _following;
 
-    protected override Task OnInitializedAsync() => LoadAsync();
+    [CascadingParameter]
+    private Task<AuthenticationState> State { get; set; } = default!;
+
+    // Only the super admin chooses the admins.
+    private bool _isSuperAdmin;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _isSuperAdmin = (await State).User.IsInRole(Roles.SuperAdmin);
+        await LoadAsync();
+    }
+
+    private Task AdminAsync(UserRow u, bool admin) =>
+        RunAsync(() => _isSuperAdmin ? Access.SetAdminAsync(u.Id, admin) : Task.FromResult<string?>("Only the super admin chooses the admins."), admin
+            ? $"{u.Name} is now an admin. They are signed out: it counts from their next sign-in."
+            : $"{u.Name} is an ordinary staff member again, and is signed out.");
 
     private async Task LoadAsync()
     {

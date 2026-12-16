@@ -18,7 +18,7 @@
             Days off and holidays are not judged.
         </p>
     </div>
-    <AuthorizeView Roles="@Roles.SuperAdmin">
+    <AuthorizeView Roles="@Roles.Admins">
         <a class="btn btn-outline-secondary" href="admin/settings?tab=times"><Icon Name="settings" Size="16" />Working times</a>
     </AuthorizeView>
     <AuthorizeView Roles="@Roles.Staff">

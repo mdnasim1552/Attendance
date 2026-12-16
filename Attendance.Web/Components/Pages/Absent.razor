@@ -15,10 +15,12 @@
         <h1 class="page-title">Absent</h1>
         <p class="page-subtitle">
             Working days without a check-in. Not counted: @(Holidays.OffDays.Count == 0 ? "holidays" : $"weekly days off ({Holidays.OffDaysText}) and holidays").
+            Days of leave are not counted either.
         </p>
     </div>
     <div class="d-flex flex-wrap gap-2">
-        <AuthorizeView Roles="@Roles.SuperAdmin">
+        <AuthorizeView Roles="@Roles.Admins">
+            <a class="btn btn-outline-secondary" href="admin/settings?tab=leave"><Icon Name="user-check" Size="16" />Leave</a>
             <a class="btn btn-outline-secondary" href="admin/settings?tab=holidays"><Icon Name="calendar" Size="16" />Holidays</a>
         </AuthorizeView>
         <a class="btn btn-primary" href="@ExportUrl" download target="_blank" rel="noopener"><Icon Name="download" Size="16" />Download Excel</a>

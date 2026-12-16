@@ -27,7 +27,8 @@ public sealed class TestApp : IDisposable, IDbContextFactory<AttendanceDbContext
         Access = new AccessService(this);
         Schedule = new ScheduleService(this);
         Holidays = new HolidayService(this);
-        Reports = new ReportService(this, Settings, Access, Schedule, Holidays);
+        Leave = new LeaveService(this);
+        Reports = new ReportService(this, Settings, Access, Schedule, Holidays, Leave);
     }
 
     public FixedTime Clock { get; }
@@ -37,6 +38,7 @@ public sealed class TestApp : IDisposable, IDbContextFactory<AttendanceDbContext
     public AccessService Access { get; }
     public ScheduleService Schedule { get; }
     public HolidayService Holidays { get; }
+    public LeaveService Leave { get; }
     public ReportService Reports { get; }
 
     public AttendanceDbContext CreateDbContext() => new(_options);
@@ -526,6 +528,180 @@ public class BridgeTests
         Assert.True(restarted.IsHidden(yasin) && !restarted.IsHidden(sujon));
         Assert.Null(await app.Access.SetHiddenAsync(yasin, false));
         Assert.Equal(after, await CountsAsync(admin, yasin));
+    }
+
+    [Fact]
+    public async Task A_day_of_leave_is_neither_absent_nor_present()
+    {
+        using var app = new TestApp(); // "now" is Thursday 10 Dec 10:00
+        await app.StaffAsync(("1", "Yasin"), ("2", "Sujon"));
+        var (yasin, sujon) = (await app.UserIdAsync("M00001"), await app.UserIdAsync("M00002"));
+        DateTime Dec(int day) => new(2026, 12, day);
+        await app.PunchAsync(("1", Dec(6).AddHours(8)), ("1", Dec(8).AddHours(8)), ("1", Dec(8).AddHours(16)),   // Yasin: not on the 7th and 9th
+            ("2", Dec(6).AddHours(8)), ("2", Dec(7).AddHours(8)), ("2", Dec(8).AddHours(8)), ("2", Dec(9).AddHours(8)));
+        var admin = new Viewer(0, true, true);
+        async Task<(int Working, int Present, int Absent)> AbsenceAsync(int user) =>
+            (await app.Reports.GetAbsenceAsync(admin, Dec(6), Dec(9))).People.Single(p => p.UserId == user) is var p ? (p.WorkingDays, p.Present, p.Absent) : default;
+        async Task<int> VisitsAsync(int user) => (await app.Reports.GetVisitsAsync(admin, Dec(6), Dec(9))).Count(v => v.UserId == user);
+
+        Assert.Equal((4, 2, 2), await AbsenceAsync(yasin));
+        Assert.Equal(2, await VisitsAsync(yasin));
+
+        Assert.NotNull(await app.Leave.AddAsync(yasin, Dec(7), Dec(7), "Holiday in the sun")); // not a kind of the list
+        Assert.NotNull(await app.Leave.AddAsync(yasin, Dec(9), Dec(7), "Sick leave"));
+        Assert.NotNull(await app.Leave.AddAsync(9999, Dec(7), Dec(7), "Sick leave"));
+        Assert.Null(await app.Leave.AddAsync(yasin, Dec(7), Dec(8), "Sick leave"));  // the 8th he came all the same
+        Assert.Null(await app.Leave.AddAsync(yasin, Dec(9), Dec(9), "Casual leave"));
+
+        // Leave days are not working days for him: not absent, and the visit of the 8th is in no report.
+        Assert.Equal((1, 1, 0), await AbsenceAsync(yasin));
+        Assert.Equal(1, await VisitsAsync(yasin));
+        Assert.DoesNotContain(await app.Reports.GetDailyReportAsync(admin, Dec(6), Dec(9)), d => d.UserId == yasin && d.Day == Dec(8));
+        Assert.DoesNotContain(await app.Reports.GetPunctualityAsync(admin, Dec(6), Dec(9)), d => d.Day.UserId == yasin && d.Day.Day == Dec(8));
+        Assert.Equal((4, 4, 0), await AbsenceAsync(sujon)); // nobody else changes
+        Assert.Equal(4, await VisitsAsync(sujon));
+
+        // Days in a row of one kind are one line; kept after a restart.
+        var restarted = new LeaveService(app);
+        await restarted.LoadAsync();
+        Assert.Equal([(Dec(9), Dec(9), "Casual leave"), (Dec(7), Dec(8), "Sick leave")], restarted.Runs(Dec(1), Dec(31), yasin).Select(r => (r.From, r.To, r.Type)));
+        Assert.Equal("Sick leave", restarted.TypeOn(yasin, Dec(8)));
+        Assert.Empty(restarted.Runs(Dec(1), Dec(31), sujon));
+
+        // The kinds of leave can change; leave given keeps its kind. Removing leave makes ordinary days again.
+        Assert.NotNull(await app.Leave.SaveTypesAsync([]));
+        Assert.Null(await app.Leave.SaveTypesAsync(["Casual leave", " Maternity leave ", "casual leave"]));
+        Assert.Equal(["Casual leave", "Maternity leave"], app.Leave.Types);
+        Assert.Equal("Sick leave", app.Leave.TypeOn(yasin, Dec(7)));
+        await app.Leave.RemoveAsync(yasin, Dec(7), Dec(8));
+        Assert.Equal((3, 2, 1), await AbsenceAsync(yasin));
+        Assert.Equal(2, await VisitsAsync(yasin));
+    }
+
+    [Fact]
+    public async Task Half_day_leave_leaves_the_other_half_to_work()
+    {
+        using var app = new TestApp(); // "now" is Thursday 10 Dec 10:00; the working time is 8:00 to 4:00
+        await app.StaffAsync(("1", "Yasin"));
+        var yasin = await app.UserIdAsync("M00001");
+        DateTime Dec(int day) => new(2026, 12, day);
+        // Monday the 7th he comes at noon, Tuesday the 8th he leaves at noon, Wednesday the 9th he does not come.
+        await app.PunchAsync(("1", Dec(7).AddHours(12)), ("1", Dec(7).AddHours(16)), ("1", Dec(8).AddHours(8)), ("1", Dec(8).AddHours(12)));
+        var admin = new Viewer(0, true, true);
+
+        var before = await app.Reports.GetPunctualityAsync(admin, Dec(7), Dec(9));
+        Assert.True(before.Single(d => d.Day.Day == Dec(7)).IsLate && before.Single(d => d.Day.Day == Dec(8)).LeftEarly);
+
+        Assert.NotNull(await app.Leave.AddAsync(yasin, Dec(7), Dec(8), "Sick leave", LeavePart.First)); // half is for one day
+        Assert.NotNull(await app.Leave.AddAsync(yasin, Dec(7), Dec(7), "Sick leave", 3));
+        Assert.Null(await app.Leave.AddAsync(yasin, Dec(7), Dec(7), "Sick leave", LeavePart.First));
+        Assert.Null(await app.Leave.AddAsync(yasin, Dec(8), Dec(8), "Sick leave", LeavePart.Second));
+        Assert.Null(await app.Leave.AddAsync(yasin, Dec(9), Dec(9), "Casual leave", LeavePart.First));
+
+        // He is judged against the half he works, and his visits stay in the reports.
+        var judged = await app.Reports.GetPunctualityAsync(admin, Dec(7), Dec(9));
+        Assert.Equal(2, judged.Count);
+        Assert.All(judged, d => Assert.True(d.OnTime));
+        Assert.Equal("12:00-16:00", judged.Single(d => d.Day.Day == Dec(7)).Time.Key);
+        Assert.Equal("08:00-12:00", judged.Single(d => d.Day.Day == Dec(8)).Time.Key);
+        Assert.False(app.Leave.IsOnLeave(yasin, Dec(7)));
+
+        // Not coming for the other half is absent.
+        var absence = (await app.Reports.GetAbsenceAsync(admin, Dec(7), Dec(9))).People.Single();
+        Assert.Equal((3, 2, 1), (absence.WorkingDays, absence.Present, absence.Absent));
+
+        // 9:00 to 4:00 has the office's 9:00 to 1:00 half day; without one the working time is cut in the middle.
+        var halves = app.Schedule.Current.HalfDays;
+        Assert.Equal("13:00-16:00", LeavePart.Work(WorkTime.Parse("09:00-16:00")!, LeavePart.First, halves).Key);
+        Assert.Equal("10:00-14:00", LeavePart.Work(WorkTime.Parse("10:00-18:00")!, LeavePart.Second, halves).Key);
+
+        var restarted = new LeaveService(app);
+        await restarted.LoadAsync();
+        var runs = restarted.Runs(Dec(1), Dec(31), yasin);
+        Assert.Equal(3, runs.Count);
+        Assert.Equal(1.5, runs.Sum(r => r.Days));
+        Assert.Equal(LeavePart.Second, restarted.HalfOn(yasin, Dec(8)));
+        Assert.Equal("Sick leave", restarted.TypeOn(yasin, Dec(8)));
+
+        // A request for half a day becomes half a day of leave.
+        var now = app.Settings.Now;
+        Assert.NotNull(await app.Leave.RequestAsync(yasin, Dec(14), Dec(15), "Sick leave", null, now, LeavePart.Second));
+        Assert.Null(await app.Leave.RequestAsync(yasin, Dec(14), Dec(14), "Sick leave", null, now, LeavePart.Second));
+        Assert.Equal(0.5, app.Leave.Waiting.Single().Days);
+        Assert.Null(await app.Leave.DecideAsync(app.Leave.Waiting.Single().Id, true, "Super admin", null, now));
+        Assert.Equal(LeavePart.Second, app.Leave.HalfOn(yasin, Dec(14)));
+    }
+
+    [Fact]
+    public async Task Staff_ask_for_leave_and_an_admin_decides()
+    {
+        using var app = new TestApp(); // "now" is Thursday 10 Dec 10:00
+        await app.StaffAsync(("1", "Yasin"), ("2", "Sujon"));
+        var (yasin, sujon) = (await app.UserIdAsync("M00001"), await app.UserIdAsync("M00002"));
+        DateTime Dec(int day) => new(2026, 12, day);
+        var now = app.Settings.Now;
+
+        Assert.NotNull(await app.Leave.RequestAsync(yasin, Dec(14), Dec(13), "Sick leave", null, now));
+        Assert.NotNull(await app.Leave.RequestAsync(yasin, Dec(14), Dec(15), "Nap", null, now));
+        Assert.NotNull(await app.Leave.RequestAsync(9999, Dec(14), Dec(15), "Sick leave", null, now));
+        Assert.Null(await app.Leave.RequestAsync(yasin, Dec(14), Dec(15), "Sick leave", " fever ", now));
+        Assert.NotNull(await app.Leave.RequestAsync(yasin, Dec(15), Dec(16), "Casual leave", null, now)); // overlaps the waiting one
+        Assert.Null(await app.Leave.RequestAsync(sujon, Dec(14), Dec(14), "Casual leave", null, now.AddMinutes(1)));
+        Assert.Null(await app.Leave.RequestAsync(sujon, Dec(20), Dec(20), "Casual leave", null, now.AddMinutes(2)));
+        Assert.Equal(3, app.Leave.Waiting.Count);
+        Assert.False(app.Leave.IsOnLeave(yasin, Dec(14))); // nothing counts until approved
+
+        var (first, second, third) = (app.Leave.Waiting[0], app.Leave.Waiting[1], app.Leave.Waiting[2]);
+        Assert.Equal((yasin, "fever"), (first.UserId, first.Reason));
+        Assert.NotNull(await app.Leave.CancelAsync(first.Id, sujon)); // not his
+        Assert.NotNull(await app.Leave.DecideAsync(first.Id, true, "Yasin", null, now, yasin)); // not his own request
+        Assert.Null(await app.Leave.DecideAsync(first.Id, true, "Super admin", "get well", now));
+        Assert.NotNull(await app.Leave.DecideAsync(first.Id, false, "Super admin", null, now)); // already decided
+        Assert.NotNull(await app.Leave.CancelAsync(first.Id, yasin));
+        Assert.Null(await app.Leave.DecideAsync(second.Id, false, "Rifat", "too busy", now));
+        Assert.Null(await app.Leave.CancelAsync(third.Id, sujon));
+
+        Assert.True(app.Leave.IsOnLeave(yasin, Dec(14)) && app.Leave.IsOnLeave(yasin, Dec(15)));
+        Assert.False(app.Leave.IsOnLeave(sujon, Dec(14)) || app.Leave.IsOnLeave(sujon, Dec(20)));
+        Assert.Empty(app.Leave.Waiting);
+
+        var restarted = new LeaveService(app);
+        await restarted.LoadAsync();
+        var kept = restarted.Requests.OrderBy(r => r.Status).Select(r => (r.Status, r.DecidedBy, r.Note)).ToList();
+        Assert.Equal(2, kept.Count);
+        Assert.Equal((LeaveStatus.Approved, "Super admin", "get well"), kept[0]);
+        Assert.Equal((LeaveStatus.Rejected, "Rifat", "too busy"), kept[1]);
+        Assert.Equal("Sick leave", restarted.TypeOn(yasin, Dec(15)));
+    }
+
+    [Fact]
+    public async Task An_admin_is_a_staff_member_who_sees_and_does_everything()
+    {
+        using var app = new TestApp();
+        await app.StaffAsync(("1", "Yasin"), ("2", "Sujon"));
+        var (yasin, sujon) = (await app.UserIdAsync("M00001"), await app.UserIdAsync("M00002"));
+        var before = app.PrincipalOf((await app.Accounts.FindAsync(yasin))!);
+        Assert.NotNull(await app.Accounts.FindValidAsync(before));
+        Assert.False(app.Reports.ViewerFor(before).SeesEveryone);
+
+        Assert.NotNull(await app.Access.SetAdminAsync(9999, true));
+        Assert.Null(await app.Access.SetAdminAsync(yasin, true));
+        Assert.True(app.Access.IsAdmin(yasin) && !app.Access.IsAdmin(sujon));
+        Assert.Null(await app.Accounts.FindValidAsync(before)); // signed out: the change counts from the next sign-in
+
+        var user = (await app.Accounts.FindAsync(yasin))!;
+        var admin = AccountService.Principal(user, "test", app.Access.IsAdmin(user.Id));
+        Assert.True(admin.IsInRole(Roles.Admin) && admin.IsInRole(Roles.Staff) && !admin.IsInRole(Roles.SuperAdmin));
+        var viewer = app.Reports.ViewerFor(admin);
+        Assert.True(viewer.SeesEveryone && viewer.IsSuperAdmin && viewer.CanSee(sujon));
+        Assert.Equal(Roles.Staff, user.Role); // still staff: their attendance is in the reports
+
+        var restarted = new AccessService(app);
+        await restarted.LoadAsync();
+        Assert.True(restarted.IsAdmin(yasin));
+        Assert.Null(await app.Access.SetAdminAsync(yasin, false));
+        Assert.False(app.Access.IsAdmin(yasin));
+        Assert.Null(await app.Accounts.FindValidAsync(admin));
     }
 
     [Fact]

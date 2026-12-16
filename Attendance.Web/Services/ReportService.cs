@@ -8,6 +8,7 @@ namespace Attendance.Web.Services;
 /// Who is looking. A staff member sees their own attendance, plus the people the super admin chose for them
 /// (<paramref name="Others"/>, People page), or everyone's (chosen for them, or Settings lets all staff see everyone).
 /// </summary>
+/// <param name="IsSuperAdmin">True for the super admin and for admins.</param>
 public sealed record Viewer(int UserId, bool IsSuperAdmin, bool SeesEveryone, IReadOnlySet<int>? Others = null)
 {
     /// <summary>True when the viewer sees someone besides themself: pages then show names and a person filter.</summary>
@@ -102,17 +103,18 @@ public sealed record AbsenceReport(IReadOnlyList<AbsenceSummary> People, IReadOn
 
 /// <summary>
 /// Attendance lists and reports, always limited to what the viewer may see. People hidden from reports
-/// (<see cref="AccessService.Hidden"/>) are in none of them, whoever is looking.
+/// (<see cref="AccessService.Hidden"/>) are in none of them, whoever is looking; nor is a person's day of leave
+/// (<see cref="LeaveService"/>): not as absent, and not with a visit they still made.
 /// </summary>
 public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, SettingsService settings, AccessService access, ScheduleService schedule,
-    HolidayService holidays)
+    HolidayService holidays, LeaveService leave)
 {
     public const int MaxDays = 366;
 
     public Viewer ViewerFor(ClaimsPrincipal user)
     {
         var id = int.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var value) ? value : 0;
-        var admin = user.IsInRole(Roles.SuperAdmin);
+        var admin = user.IsInRole(Roles.SuperAdmin) || user.IsInRole(Roles.Admin);
         if (admin || settings.Current.MembersSeeEveryone)
             return new Viewer(id, admin, true);
         var rule = access.For(id);
@@ -131,9 +133,11 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
             query = query.Where(v => v.UserId == id);
         else if (viewer.VisibleIds is { } visible)
             query = query.Where(v => visible.Contains(v.UserId));
-        return await query.OrderByDescending(v => v.CheckIn)
+        var visits = await query.OrderByDescending(v => v.CheckIn)
             .Select(v => new VisitRow(v.Id, v.UserId, v.User.Login, v.User.Name, v.CheckIn, v.CheckOut))
             .ToListAsync();
+        visits.RemoveAll(v => leave.IsOnLeave(v.UserId, v.CheckIn));
+        return visits;
     }
 
     /// <summary>Visits and members per day, every day of the period (0 for days without visits).</summary>
@@ -178,9 +182,18 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         var grace = TimeSpan.FromMinutes(schedule.Current.GraceMinutes);
         var now = settings.Now;
         return days.Where(d => !schedule.IsExempt(d.UserId) && holidays.IsWorkingDay(d.Day))
-            .Select(d => Judge(d, halfDays.GetValueOrDefault((d.UserId, d.Day)) ?? schedule.UsualFor(d.UserId, d.Day), grace, now))
+            .Select(d => Judge(d, TimeOn(d.UserId, d.Day, halfDays), grace, now))
             .ToList();
     }
+
+    /// <summary>
+    /// The working time the person is judged against that day: with half-day leave the other half of their usual
+    /// time, otherwise the half day set for them that day, otherwise their usual time.
+    /// </summary>
+    private WorkTime TimeOn(int userId, DateTime day, Dictionary<(int UserId, DateTime Day), WorkTime> halfDays) =>
+        leave.HalfOn(userId, day) is var part && part != LeavePart.Whole
+            ? LeavePart.Work(schedule.UsualFor(userId, day), part, schedule.Current.HalfDays)
+            : halfDays.GetValueOrDefault((userId, day)) ?? schedule.UsualFor(userId, day);
 
     public static DayPunctuality Judge(MemberDay day, WorkTime time, TimeSpan grace, DateTime now)
     {
@@ -207,7 +220,8 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
     /// The working days people did not come, from <paramref name="from"/> to <paramref name="to"/> (days still to
     /// come are not counted). A working day is any day that is not a weekly day off or a holiday. A person is
     /// expected from the day they were added (or first came, if that was earlier); someone blocked on the website
-    /// or on the machine only up to the last day they came. People left out of the report are not listed.
+    /// or on the machine only up to the last day they came. People left out of the report are not listed, and a
+    /// person's day of leave is not one of their working days.
     /// </summary>
     public async Task<AbsenceReport> GetAbsenceAsync(Viewer viewer, DateTime from, DateTime to, int? memberId = null)
     {
@@ -253,13 +267,15 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
             var (working, present, notYet) = (0, 0, false);
             foreach (var day in officeDays.Where(d => d >= expectedFrom && d <= expectedTo))
             {
+                if (leave.IsOnLeave(user.Id, day))
+                    continue;
                 if (came.Contains((user.Id, day)))
                 {
                     working++;
                     present++;
                     continue;
                 }
-                var time = halfDays.GetValueOrDefault((user.Id, day)) ?? schedule.UsualFor(user.Id, day);
+                var time = TimeOn(user.Id, day, halfDays);
                 var mayStillCome = day == now.Date && now < day + time.End.ToTimeSpan();
                 if (mayStillCome)
                     notYet = true;

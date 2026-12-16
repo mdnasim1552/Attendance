@@ -20,7 +20,7 @@
                     <NavLink href="report"><Icon Name="chart" /><span>Reports</span></NavLink>
                     <NavLink href="late-early"><Icon Name="timer" /><span>Late / early</span></NavLink>
                     <NavLink href="absent"><Icon Name="user-x" /><span>Absent</span></NavLink>
-                    <AuthorizeView Roles="@Roles.SuperAdmin" Context="admin">
+                    <AuthorizeView Roles="@Roles.Admins" Context="admin">
                         <div class="nav-section">Administration</div>
                         <NavLink href="admin/users"><Icon Name="users" /><span>People</span></NavLink>
                         <NavLink href="admin/settings"><Icon Name="settings" /><span>Settings</span></NavLink>
@@ -28,6 +28,7 @@
                     <div class="nav-section">Account</div>
                     <AuthorizeView Roles="@Roles.Staff" Context="staff">
                         <NavLink href="my-time"><Icon Name="calendar" /><span>My working time</span></NavLink>
+                        <NavLink href="my-leave"><Icon Name="user-check" /><span>My leave</span></NavLink>
                     </AuthorizeView>
                     <a href="change-password"><Icon Name="key" /><span>Change password</span></a>
                 </nav>
@@ -40,7 +41,7 @@
         <header class="topbar">
             <label class="icon-btn nav-open" for="nav-toggle" title="Menu"><Icon Name="menu" /></label>
             <div class="topbar-actions">
-                <AuthorizeView Roles="@Roles.SuperAdmin">
+                <AuthorizeView Roles="@Roles.Admins">
                     <a class="pill-btn" href="admin/settings"><Icon Name="settings" Size="16" /><span>Settings</span></a>
                 </AuthorizeView>
                 <details class="user-menu theme-menu">
@@ -66,10 +67,10 @@
                             <summary title="@name"><Avatar Name="@name" /></summary>
                             <div class="menu">
                                 <div class="menu-head">
-                                    @name · @(context.User.IsInRole(Roles.SuperAdmin) ? "Super admin" : context.User.FindFirst("login")?.Value)
+                                    @name · @(context.User.IsInRole(Roles.SuperAdmin) ? "Super admin" : context.User.FindFirst("login")?.Value)@(context.User.IsInRole(Roles.Admin) ? " · Admin" : "")
                                 </div>
                                 <a href="change-password"><Icon Name="key" Size="16" />Change password</a>
-                                <AuthorizeView Roles="@Roles.SuperAdmin" Context="admin">
+                                <AuthorizeView Roles="@Roles.Admins" Context="admin">
                                     <a href="admin/settings"><Icon Name="settings" Size="16" />Settings</a>
                                 </AuthorizeView>
                                 <hr />

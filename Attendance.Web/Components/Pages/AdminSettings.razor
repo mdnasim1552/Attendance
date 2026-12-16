@@ -1,10 +1,11 @@
 @page "/admin/settings"
-@attribute [Authorize(Roles = Roles.SuperAdmin)]
+@attribute [Authorize(Roles = Roles.Admins)]
 @inject SettingsService Settings
 @inject BridgeService Bridge
 @inject NavigationManager Nav
+@inject LeaveService Leave
 
-@* Settings in four tabs (?tab=times, ?tab=holidays, ?tab=machine): General (office name, time zone, what staff may see);
+@* Settings in five tabs (?tab=times, ?tab=holidays, ?tab=leave, ?tab=machine; Leave is the LeaveSettings component): General (office name, time zone, what staff may see);
    Working times (the WorkingTimes component); Holidays (the HolidaySettings component: weekly days off, holidays,
    who the Absent report counts); Attendance machine (the bridge: how it is doing, its key,
    asking the machine for data, and what it sent). *@
@@ -16,7 +17,7 @@
 <div class="page-header">
     <div>
         <h1 class="page-title">Settings</h1>
-        <p class="page-subtitle">Only the super admin sees this page.</p>
+        <p class="page-subtitle">Only the super admin and admins see this page.</p>
     </div>
 </div>
 
@@ -29,6 +30,10 @@
             @if (key == Machine && problem is not null)
             {
                 <span class="tab-dot" title="Needs attention"></span>
+            }
+            @if (key == LeaveTab && Leave.Waiting.Count > 0)
+            {
+                <span class="tab-count" title="Leave requests waiting">@Leave.Waiting.Count</span>
             }
         </a>
     }
@@ -90,6 +95,10 @@ else if (Current == Times)
 else if (Current == Days)
 {
     <HolidaySettings />
+}
+else if (Current == LeaveTab)
+{
+    <LeaveSettings Decided="StateHasChanged" />
 }
 else
 {
@@ -260,16 +269,16 @@ else
 
 @code {
     // The tabs, as the values of ?tab= (General has none).
-    private const string General = "general", Times = "times", Days = "holidays", Machine = "machine";
+    private const string General = "general", Times = "times", Days = "holidays", LeaveTab = "leave", Machine = "machine";
     private const int LogRows = 30;
 
     private static readonly (string Key, string Icon, string Text)[] Tabs =
-        [(General, "settings", "General"), (Times, "clock", "Working times"), (Days, "calendar", "Holidays"), (Machine, "bridge", "Attendance machine")];
+        [(General, "settings", "General"), (Times, "clock", "Working times"), (Days, "calendar", "Holidays"), (LeaveTab, "user-check", "Leave"), (Machine, "bridge", "Attendance machine")];
 
     [SupplyParameterFromQuery(Name = "tab")]
     public string? Tab { get; set; }
 
-    private string Current => Tab is Times or Days or Machine ? Tab : General;
+    private string Current => Tab is Times or Days or LeaveTab or Machine ? Tab : General;
     private string? _shownTab;
 
     private string _officeName = "";

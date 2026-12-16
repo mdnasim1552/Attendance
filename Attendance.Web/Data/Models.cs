@@ -5,6 +5,16 @@ public static class Roles
     /// <summary>Controls everything: settings, the bridge key, users, and sees everyone's attendance.</summary>
     public const string SuperAdmin = "SuperAdmin";
 
+    /// <summary>
+    /// A staff member the super admin made an admin: besides their own attendance they see and do everything the
+    /// super admin does, except choosing admins. Not saved as the user's role (they stay staff, with attendance):
+    /// it is a second role of the sign-in, from <see cref="Services.AccessService.IsAdmin"/>.
+    /// </summary>
+    public const string Admin = "Admin";
+
+    /// <summary>For pages and menu items of the super admin and the admins.</summary>
+    public const string Admins = SuperAdmin + "," + Admin;
+
     /// <summary>A staff member: sees their own attendance, plus whoever the super admin lets them see.</summary>
     public const string Staff = "Staff";
 }
