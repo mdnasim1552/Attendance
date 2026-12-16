@@ -2,6 +2,7 @@
 @inject ReportService Reports
 @inject SettingsService Settings
 @inject BridgeService Bridge
+@inject AccessService Access
 
 @* Whoever sees everyone: today at the office. Staff: their own month and last visits, and today's visits of the people they may see.
    The tables fold into cards on a small screen (app.css, "Tables that fold into cards"). *@
@@ -118,6 +119,10 @@ else if (_viewer.SeesEveryone)
 else
 {
     var month = ReportService.Summarize(_monthDays).FirstOrDefault();
+    @if (Access.IsHidden(_viewer.UserId))
+    {
+        <div class="alert alert-info">You are not included in the attendance reports, so your visits are not shown here. They are still recorded.</div>
+    }
     <div class="tiles">
         <StatCard Icon="calendar" Label="Days this month" Value="@((month?.Days ?? 0).ToString())" Note="days you came" />
         <StatCard Icon="login" Label="Visits this month" Value="@((month?.Visits ?? 0).ToString())" Note="check-ins" />

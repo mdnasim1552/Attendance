@@ -32,6 +32,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<SettingsService>();
 builder.Services.AddSingleton<AccessService>();
 builder.Services.AddSingleton<ScheduleService>();
+builder.Services.AddSingleton<HolidayService>();
 builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<BridgeService>();
 builder.Services.AddSingleton<ReportService>();
@@ -133,6 +134,19 @@ app.MapGet("/report/export", async (HttpContext context, DateTime from, DateTime
         : days.FirstOrDefault() is { } d ? $"{d.Code} {d.Name}" : context.User.FindFirstValue(ClaimTypes.Name);
     var code = limit is null ? null : days.FirstOrDefault()?.Code ?? context.User.FindFirstValue("login");
     return Results.File(ReportExcel.Build(days, from, to, settings.Current.OfficeName, who), XlsxWriter.ContentType, ReportExcel.FileName(from, to, code));
+}).RequireAuthorization();
+
+app.MapGet("/absent/export", async (HttpContext context, DateTime from, DateTime to, int? member, ReportService reports, SettingsService settings,
+    HolidayService holidays) =>
+{
+    var viewer = reports.ViewerFor(context.User);
+    var report = await reports.GetAbsenceAsync(viewer, from, to, member);
+    var limit = viewer.Limit(member);
+    var who = limit is null ? (viewer.SeesEveryone ? null : "The staff you may see")
+        : report.People.FirstOrDefault() is { } p ? $"{p.Code} {p.Name}" : context.User.FindFirstValue(ClaimTypes.Name);
+    var code = limit is null ? null : report.People.FirstOrDefault()?.Code ?? context.User.FindFirstValue("login");
+    return Results.File(AbsenceExcel.Build(report, from, to, settings.Current.OfficeName, who, holidays.OffDaysText), XlsxWriter.ContentType,
+        AbsenceExcel.FileName(from, to, code));
 }).RequireAuthorization();
 
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();

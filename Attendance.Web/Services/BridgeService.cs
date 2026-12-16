@@ -1,7 +1,7 @@
-using System.Globalization;
-using System.Text.Json;
 using Attendance.Web.Data;
 using Microsoft.EntityFrameworkCore;
+using System.Globalization;
+using System.Text.Json;
 
 namespace Attendance.Web.Services;
 
@@ -96,7 +96,10 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         try
         {
             if (request.Users is null || request.Users.Count > MaxUsers)
+            {
                 throw new BridgeException($"Send a list of at most {MaxUsers} users.");
+            }
+
             await using var db = await dbFactory.CreateDbContextAsync();
             var now = settings.Now;
             var users = await db.Users.Where(u => u.Role == Roles.Staff).ToDictionaryAsync(u => u.Login);
@@ -104,7 +107,10 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
             foreach (var item in request.Users)
             {
                 if (StaffCode(item.Pin) is not { } code)
+                {
                     continue;
+                }
+
                 var name = CleanName(item.Name, code);
                 if (users.TryGetValue(code, out var user))
                 {
@@ -156,7 +162,10 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
     private async Task<PunchesResult> ReceivePunchesCoreAsync(BridgePunches request)
     {
         if (request.Punches is null || request.Punches.Count > MaxPunches)
+        {
             throw new BridgeException($"Send a list of at most {MaxPunches} punches.");
+        }
+
         var now = settings.Now;
         var latest = now.AddDays(2); // a machine clock a little ahead is fine; years ahead is a wrong clock
         var valid = request.Punches
@@ -170,12 +179,15 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         var users = await db.Users.Where(u => u.Role == Roles.Staff).ToDictionaryAsync(u => u.Login);
         var newUsers = 0;
         foreach (var (code, pin, _) in valid.DistinctBy(p => p.Code))
+        {
             if (!users.ContainsKey(code!))
             {
                 // Punched before the users were sent: made now, named when the machine's user list arrives.
                 users[code!] = NewStaff(db, code!, pin.Trim(), $"User {code}", now);
                 newUsers++;
             }
+        }
+
         await db.SaveChangesAsync();
 
         var added = 0;
@@ -197,7 +209,10 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         await db.SaveChangesAsync();
 
         foreach (var (userId, day) in touched)
+        {
             await RebuildDayAsync(db, userId, day);
+        }
+
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
         return new PunchesResult(request.Punches.Count, added, valid.Count - added, newUsers, touched.Count);
@@ -210,7 +225,9 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         var punches = await db.Punches.Where(p => p.UserId == userId && p.Time >= day && p.Time < next).Select(p => p.Time).ToListAsync();
         await db.Visits.Where(v => v.UserId == userId && v.CheckIn >= day && v.CheckIn < next).ExecuteDeleteAsync();
         foreach (var (checkIn, checkOut) in VisitRules.Pair(punches))
+        {
             db.Visits.Add(new Visit { UserId = userId, CheckIn = checkIn, CheckOut = checkOut });
+        }
     }
 
     // ---------- Status and requests ----------
@@ -221,11 +238,17 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         await using var db = await dbFactory.CreateDbContextAsync();
         // The bridge sends the machine's last contact in UTC (its PC clock may be in another zone): shown in office time.
         if (status.MachineLastContact is { Kind: DateTimeKind.Utc } utc)
+        {
             status = status with { MachineLastContact = settings.ToOfficeTime(utc) };
+        }
+
         await WriteAsync(db, StateKey, new BridgeState(settings.Now, fromAddress, status));
         var pending = await ReadAsync<PendingRequests>(db, RequestsKey);
         if (pending is not null)
+        {
             db.Settings.Remove((await db.Settings.FindAsync(RequestsKey))!);
+        }
+
         await db.SaveChangesAsync();
 
         var blocks = await ReadAsync<MachineBlockList>(db, BlocksKey);
@@ -247,22 +270,39 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         await using var db = await dbFactory.CreateDbContextAsync();
         var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);
         if (user is null)
+        {
             return "User not found.";
+        }
+
         if (!user.IsStaff || string.IsNullOrEmpty(user.Pin))
+        {
             return "Only staff who are on the machine can be blocked on it.";
+        }
+
         var list = await ReadAsync<MachineBlockList>(db, BlocksKey) ?? new MachineBlockList([], null);
         if (blocked)
         {
             if (!user.Pin.All(char.IsAsciiLetterOrDigit))
+            {
                 return $"Machine number \"{user.Pin}\" has a character the machine's commands cannot carry.";
+            }
+
             var state = await ReadAsync<BridgeState>(db, StateKey);
             if (state is null)
+            {
                 return "The Attendance Bridge has not connected yet, so nobody can be blocked on the machine.";
+            }
+
             if (state.Status.Blocks is null)
+            {
                 return $"The Attendance Bridge on the office PC is version {state.Status.Version ?? "1.0"}. Install the new bridge (1.1 or later) there to block people on the machine.";
+            }
         }
         if (list.Users.Contains(userId) == blocked)
+        {
             return null;
+        }
+
         var users = blocked ? list.Users.Append(userId).ToList() : list.Users.Where(id => id != userId).ToList();
         await WriteAsync(db, BlocksKey, list with { Users = users });
         await db.SaveChangesAsync();
@@ -288,7 +328,10 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         var wanted = (await ReadAsync<MachineBlockList>(db, BlocksKey))?.Users.ToHashSet() ?? [];
         var reported = (await ReadAsync<BridgeState>(db, StateKey))?.Status.Blocks ?? [];
         if (wanted.Count == 0 && reported.Count == 0)
+        {
             return [];
+        }
+
         var pins = reported.Select(b => b.Pin).ToList();
         var users = await db.Users.AsNoTracking()
             .Where(u => u.Role == Roles.Staff && u.Pin != null && (wanted.Contains(u.Id) || pins.Contains(u.Pin)))
@@ -318,14 +361,25 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         if (punchesFrom is DateTime from && punchesTo is DateTime to)
         {
             if (to.Date < from.Date)
+            {
                 return "The From date must be before the To date.";
+            }
+
             if ((to.Date - from.Date).TotalDays >= MaxRequestDays)
+            {
                 return $"Ask for at most {MaxRequestDays} days.";
+            }
+
             if (to.Date > settings.Today)
+            {
                 return "The To date cannot be after today.";
+            }
         }
         else if (!getUsers)
+        {
             return "Nothing to ask for.";
+        }
+
         await using var db = await dbFactory.CreateDbContextAsync();
         var pending = await ReadAsync<PendingRequests>(db, RequestsKey);
         await WriteAsync(db, RequestsKey, new PendingRequests(
@@ -350,9 +404,15 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
     {
         pin = pin?.Trim();
         if (string.IsNullOrEmpty(pin) || pin.Length > 20)
+        {
             return null;
+        }
+
         if (long.TryParse(pin, NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+        {
             return number is > 0 and <= 99_999 ? $"M{number:00000}" : number > 99_999 ? $"M{number}" : null;
+        }
+
         var code = pin.ToUpperInvariant();
         return code == DatabaseSetup.SuperAdminLogin ? null : code;
     }
@@ -361,8 +421,13 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
     {
         var user = new AppUser
         {
-            Login = code, Pin = pin, Name = name, NameKey = AccountService.NormalizeName(name), Role = Roles.Staff,
-            CreatedAt = now, UpdatedAt = now
+            Login = code,
+            Pin = pin,
+            Name = name,
+            NameKey = AccountService.NormalizeName(name),
+            Role = Roles.Staff,
+            CreatedAt = now,
+            UpdatedAt = now
         };
         AccountService.SetFirstPassword(user);
         db.Users.Add(user);
@@ -375,21 +440,29 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         return string.IsNullOrEmpty(name) ? $"User {code}" : name.Length > 100 ? name[..100] : name;
     }
 
-    private static DateTime TruncateToSeconds(DateTime time) => new(time.Ticks - time.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Unspecified);
+    private static DateTime TruncateToSeconds(DateTime time) => new(time.Ticks - (time.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
 
     private async Task LogAsync(string? fromAddress, bool success, string text)
     {
         await using var db = await dbFactory.CreateDbContextAsync();
         db.SyncLogs.Add(new SyncLog
         {
-            At = settings.Now, FromAddress = fromAddress is { Length: > 60 } a ? a[..60] : fromAddress, Success = success,
+            At = settings.Now,
+            FromAddress = fromAddress is { Length: > 60 } a ? a[..60] : fromAddress,
+            Success = success,
             Text = text.Length > 1000 ? text[..1000] : text
         });
         await db.SaveChangesAsync();
         var old = await db.SyncLogs.OrderByDescending(l => l.Id).Skip(KeepLogs).Select(l => l.Id).ToListAsync();
         if (old.Count > 0)
+        {
             await db.SyncLogs.Where(l => old.Contains(l.Id)).ExecuteDeleteAsync();
+        }
     }
+
+    /// <summary>The people the super admin blocked on the machine (asked for; the machine may still be at work on it).</summary>
+    public static async Task<HashSet<int>> MachineBlockedIdsAsync(AttendanceDbContext db) =>
+        (await ReadAsync<MachineBlockList>(db, BlocksKey))?.Users.ToHashSet() ?? [];
 
     private static async Task<T?> ReadAsync<T>(AttendanceDbContext db, string key) where T : class
     {
@@ -409,9 +482,13 @@ public class BridgeService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         var json = JsonSerializer.Serialize(value, Json);
         var row = await db.Settings.FindAsync(key);
         if (row is null)
+        {
             db.Settings.Add(new Setting { Key = key, Value = json });
+        }
         else
+        {
             row.Value = json;
+        }
     }
 }
 
@@ -461,18 +538,28 @@ public static class VisitRules
             if (open is DateTime checkIn)
             {
                 if (time - checkIn < MinStay)
+                {
                     continue;
+                }
+
                 visits.Add((checkIn, time));
                 open = null;
                 lastOut = time;
             }
             else if (lastOut is DateTime left && time - left < DoublePress)
+            {
                 continue;
+            }
             else
+            {
                 open = time;
+            }
         }
         if (open is DateTime stillIn)
+        {
             visits.Add((stillIn, null));
+        }
+
         return visits;
     }
 }

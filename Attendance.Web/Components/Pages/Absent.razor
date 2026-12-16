@@ -1,0 +1,304 @@
+@page "/absent"
+@inject ReportService Reports
+@inject HolidayService Holidays
+@inject SettingsService Settings
+@inject AccessService Access
+
+@* The working days people did not come. A working day is any day that is not a weekly day off or a holiday
+   (Settings, Holidays). People left out of the report are not shown.
+   Both tables fold into cards on a small screen (app.css, "Tables that fold into cards"). *@
+
+<PageTitle>Absent</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Absent</h1>
+        <p class="page-subtitle">
+            Working days without a check-in. Not counted: @(Holidays.OffDays.Count == 0 ? "holidays" : $"weekly days off ({Holidays.OffDaysText}) and holidays").
+        </p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <AuthorizeView Roles="@Roles.SuperAdmin">
+            <a class="btn btn-outline-secondary" href="admin/settings?tab=holidays"><Icon Name="calendar" Size="16" />Holidays</a>
+        </AuthorizeView>
+        <a class="btn btn-primary" href="@ExportUrl" download target="_blank" rel="noopener"><Icon Name="download" Size="16" />Download Excel</a>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-body filters">
+        @if (_viewer?.SeesOthers == true)
+        {
+            <div class="field wide">
+                <label class="field-label" for="member">Person</label>
+                <select id="member" class="form-select" @bind="_memberId" @bind:after="LoadAsync">
+                    <option value="">@(_viewer?.SeesEveryone == true ? "Everyone" : "Everyone I may see")</option>
+                    @foreach (var m in _members)
+                    {
+                        <option value="@m.UserId">@m.Code · @m.Name</option>
+                    }
+                </select>
+            </div>
+        }
+        <div class="field">
+            <label class="field-label" for="from">From</label>
+            <input id="from" type="date" class="form-control" @bind="_from" />
+        </div>
+        <div class="field">
+            <label class="field-label" for="to">To</label>
+            <input id="to" type="date" class="form-control" @bind="_to" />
+        </div>
+        <button class="btn btn-primary" disabled="@_busy" @onclick="LoadAsync">Show</button>
+        <div class="btn-group">
+            <button class="btn btn-outline-secondary" @onclick="() => SetAsync(0)">Today</button>
+            <button class="btn btn-outline-secondary" @onclick="() => SetAsync(6)">7 days</button>
+            <button class="btn btn-outline-secondary" @onclick="ThisMonthAsync">This month</button>
+        </div>
+    </div>
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger mx-3">@_error</div>
+    }
+</div>
+
+@if (_report is { } r && _error is null)
+{
+    if (r.Holidays.Count > 0)
+    {
+        <div class="alert alert-info py-2 small">
+            Holidays in this period:
+            @string.Join(" · ", HolidayRuns(r.Holidays))
+        </div>
+    }
+
+    if (r.WorkingDays == 0)
+    {
+        <div class="card">
+            <div class="card-body text-muted">
+                @(_from > Settings.Today ? "These days are still to come."
+                    : _from == _to && Holidays.DayOff(_from) is { } reason
+                        ? $"{(_from == Settings.Today ? "Today" : _from.ToString("ddd, dd-MMM-yyyy"))} is a day off ({reason}), so nobody is absent."
+                    : "No working days in this period: only days off and holidays.")
+            </div>
+        </div>
+    }
+    else if (r.People.Count == 0)
+    {
+        <div class="card">
+            <div class="card-body text-muted">
+                @(Showing is int one && (Holidays.IsLeftOut(one) || Access.IsHidden(one))
+                    ? (one == _viewer?.UserId ? "You are not included in the Absent report." : "This person is not included in the Absent report.")
+                    : "Nobody was expected at the office in this period.")
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="tiles">
+            <StatCard Icon="calendar" Label="Working days" Value="@r.WorkingDays.ToString()" Note="of the office, up to today" />
+            <StatCard Icon="user-x" Label="Absent days" Value="@r.Absent.ToString()"
+                      Note="@(r.NotYet > 0 ? $"and {r.NotYet} not in yet today" : "person-days in the period")" Accent />
+            @if (Showing is null)
+            {
+                <StatCard Icon="users" Label="People absent" Value="@r.People.Count(p => p.Absent > 0).ToString()" Note="@($"of {r.People.Count} expected")" />
+            }
+            <StatCard Icon="trend" Label="Attendance" Value="@(r.Percent is int percent ? $"{percent}%" : "—")" Note="@($"{r.Present} of {r.Present + r.Absent} days present")" />
+        </div>
+
+        <div class="card">
+            <div class="card-body">
+                @if (Showing is null)
+                {
+                    <div class="tabs mb-3" role="tablist" aria-label="Report">
+                        <button type="button" role="tab" class="tab @(_tab == ByPerson ? "active" : "")" aria-selected="@(_tab == ByPerson ? "true" : "false")"
+                                @onclick="() => _tab = ByPerson">By person <span class="tab-count">@r.People.Count</span></button>
+                        <button type="button" role="tab" class="tab @(_tab == ByDay ? "active" : "")" aria-selected="@(_tab == ByDay ? "true" : "false")"
+                                @onclick="() => _tab = ByDay">Day by day <span class="tab-count">@r.Days.Count</span></button>
+                    </div>
+                }
+                else
+                {
+                    <h2 class="section-title">Absent days: @r.People[0].Name (@r.People[0].Code)</h2>
+                    <div class="section-sub">Present @r.People[0].Present of @r.People[0].WorkingDays working days.</div>
+                }
+
+                @if (Showing is null && _tab == ByPerson)
+                {
+                    <div class="table-responsive fold" style="--fold-below: 700">
+                        <table class="table table-hover align-middle mb-0 fold-table fold-tight">
+                            <thead>
+                                <tr>
+                                    <th>Person</th><th class="text-end">Working days</th><th class="text-end">Present</th>
+                                    <th class="text-end">Absent</th><th class="text-end">Attendance</th><th>Today</th><th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var p in r.People.OrderByDescending(p => p.Absent).ThenBy(p => p.Code))
+                                {
+                                    <tr>
+                                        <td class="cell-main"><PersonCell Name="@p.Name" Code="@p.Code" /></td>
+                                        <td class="text-end" data-label="Working days">@p.WorkingDays</td>
+                                        <td class="text-end" data-label="Present">@p.Present</td>
+                                        <td class="text-end" data-label="Absent">@if (p.Absent > 0) { <span class="badge-soft bad">@p.Absent</span> } else { <span class="text-muted">0</span> }</td>
+                                        <td class="text-end text-nowrap" data-label="Attendance">@(p.WorkingDays > 0 ? $"{p.Percent}%" : "—")</td>
+                                        <td class="cell-status">
+                                            @if (p.NotYet)
+                                            {
+                                                <span class="badge-soft" title="Their working time today is not over, so they may still come">Not in yet</span>
+                                            }
+                                        </td>
+                                        <td class="cell-actions">
+                                            <div class="row-actions">
+                                                <button class="btn btn-sm btn-icon btn-outline-secondary" title="Details: @p.Name's absent days"
+                                                        @onclick="() => ShowMemberAsync(p.UserId)"><Icon Name="list" Size="16" /><span class="btn-label">Details</span></button>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                else
+                {
+                    <div class="fold" style="--fold-below: 620">
+                    <div class="table-responsive table-scroll">
+                        <table class="table table-hover align-middle mb-0 fold-table fold-tight">
+                            <thead class="sticky-top">
+                                <tr>
+                                    @if (Showing is null)
+                                    {
+                                        <th>Person</th>
+                                    }
+                                    <th>Date</th><th>Working time</th><th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var d in r.Days.OrderByDescending(d => d.Day).ThenBy(d => d.Code))
+                                {
+                                    <tr>
+                                        @if (Showing is null)
+                                        {
+                                            <td class="cell-main"><PersonCell Name="@d.Name" Code="@d.Code" /></td>
+                                        }
+                                        <td class="text-nowrap @(Showing is null ? "cell-line" : "cell-main")" data-label="Date">@d.Day.ToString("ddd, dd-MMM-yyyy")</td>
+                                        <td class="text-nowrap cell-wide" data-label="Working time">
+                                            @d.Time.Text
+                                            @if (d.Time.HalfDay)
+                                            {
+                                                <span class="badge-soft info ms-1">Half day</span>
+                                            }
+                                        </td>
+                                        <td class="cell-status">
+                                            @if (d.NotYet)
+                                            {
+                                                <span class="badge-soft" title="Their working time today is not over, so they may still come">Not in yet</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="badge-soft bad">Absent</span>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                                @if (r.Days.Count == 0)
+                                {
+                                    <tr class="empty-row"><td colspan="4">@(Showing is null ? "Nobody was absent in this period." : "No absent days in this period.")</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+}
+
+@code {
+    // The two tabs (shown when more than one person is listed): a line per person, or a line per absent day.
+    private const string ByPerson = "person", ByDay = "day";
+    private string _tab = ByPerson;
+
+    [CascadingParameter]
+    private Task<AuthenticationState> State { get; set; } = default!;
+
+    private Viewer? _viewer;
+    private int? _memberId;
+    private DateTime _from;
+    private DateTime _to;
+    private List<MemberChoice> _members = [];
+    private AbsenceReport? _report;
+    private bool _busy;
+    private string? _error;
+
+    /// <summary>The one member shown, or null for all the viewer may see.</summary>
+    private int? Showing => _viewer?.Limit(_memberId);
+
+    private string ExportUrl =>
+        $"absent/export?from={_from:yyyy-MM-dd}&to={_to:yyyy-MM-dd}" + (Showing is int id ? $"&member={id}" : "");
+
+    protected override async Task OnInitializedAsync()
+    {
+        _from = _to = Settings.Today; // opens on today: who is absent or not in yet; the buttons change the period
+        _viewer = Reports.ViewerFor((await State).User);
+        if (_viewer.SeesOthers)
+            _members = (await Reports.GetMemberChoicesAsync(_viewer)).Where(m => !Holidays.IsLeftOut(m.UserId)).ToList();
+        await LoadAsync();
+    }
+
+    /// <summary>"16-Dec Victory Day", and for days in a row with one name "25-Dec – 27-Dec Eid".</summary>
+    private static IEnumerable<string> HolidayRuns(IReadOnlyList<Holiday> holidays)
+    {
+        for (var i = 0; i < holidays.Count; i++)
+        {
+            var first = holidays[i];
+            while (i + 1 < holidays.Count && holidays[i + 1].Name == first.Name && holidays[i + 1].Day == holidays[i].Day.AddDays(1))
+                i++;
+            yield return holidays[i].Day == first.Day ? $"{first.Day:dd-MMM} {first.Name}" : $"{first.Day:dd-MMM} – {holidays[i].Day:dd-MMM} {first.Name}";
+        }
+    }
+
+    private Task SetAsync(int daysBack)
+    {
+        _to = Settings.Today;
+        _from = _to.AddDays(-daysBack);
+        return LoadAsync();
+    }
+
+    private Task ThisMonthAsync()
+    {
+        _to = Settings.Today;
+        _from = new DateTime(_to.Year, _to.Month, 1);
+        return LoadAsync();
+    }
+
+    private Task ShowMemberAsync(int userId)
+    {
+        _memberId = userId;
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_viewer is null)
+            return;
+        if (_to < _from)
+            (_from, _to) = (_to, _from);
+        _busy = true;
+        _error = null;
+        try
+        {
+            _report = await Reports.GetAbsenceAsync(_viewer, _from, _to, _memberId);
+        }
+        catch (InvalidOperationException ex)
+        {
+            _error = ex.Message;
+            _report = null;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

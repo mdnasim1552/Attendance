@@ -1,6 +1,7 @@
 @inject ScheduleService Schedule
 @inject AccountService Accounts
 @inject SettingsService Settings
+@inject AccessService Access
 
 @* Settings, Working times tab: the working times people can have, the rules, and by ticking people: giving them a usual
    time (from a date on) or a half day, or leaving them out of the Late / early report. *@
@@ -156,13 +157,17 @@
                     <input class="form-check-input" type="checkbox" checked="@_ticked.Contains(s.Id)" @onchange="e => Tick(s.Id, e.Value is true)" />
                     <PersonCell Name="@s.Name" Code="@s.Login" />
                     <span class="choice-info">
-                        @if (Schedule.IsExempt(s.Id))
+                        @if (Access.IsHidden(s.Id))
+                        {
+                            <span class="badge-soft warn me-1" title="Hidden on the People page: in no report at all">Not in any report</span>
+                        }
+                        else if (Schedule.IsExempt(s.Id))
                         {
                             <span class="badge-soft warn me-1">Not in Late / early</span>
                         }
                         @if (_mode == Off)
                         {
-                            @if (!Schedule.IsExempt(s.Id))
+                            @if (!Schedule.IsExempt(s.Id) && !Access.IsHidden(s.Id))
                             {
                                 <span class="text-muted">In the report</span>
                             }

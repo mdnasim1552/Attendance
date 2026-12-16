@@ -23,6 +23,7 @@
             Each person sees their own attendance; with <strong>Access</strong> you choose who may also see other people's.
             <strong>Block sign-in</strong> stops someone using this website; <strong>Block on machine</strong> makes the
             attendance machine refuse their finger and face until you unblock them.
+            <strong>Hide from reports</strong> leaves someone out of the dashboard, Attendance and every report; their punches are still recorded.
         </p>
     </div>
 </div>
@@ -60,7 +61,7 @@
                 @_users.Count(u => u.Role == Roles.Staff && !u.MustChangePassword) have signed in and chosen a password
             </span>
         </div>
-        <div class="table-responsive fold" style="--fold-below: 960">
+        <div class="table-responsive fold" style="--fold-below: 1000">
             @* On a small screen each row becomes a card (app.css, "Tables that fold into cards"): data-label is the
                cell's heading there, and the action buttons show their text beside the icon. *@
             <table class="table table-hover align-middle mb-0 fold-table fold-tight">
@@ -80,6 +81,10 @@
                                     @if (u.Role == Roles.SuperAdmin)
                                     {
                                         <span class="badge-soft good">super admin</span>
+                                    }
+                                    @if (Access.IsHidden(u.Id))
+                                    {
+                                        <span class="badge-soft warn" title="In no report, not on the dashboard, not in Attendance. Their punches are still recorded.">not in reports</span>
                                     }
                                     @if (u.IsBlocked)
                                     {
@@ -164,6 +169,16 @@
                                                     @onclick="() => { _confirmReset = u.Id; _confirmMachine = null; }"><Icon Name="key" Size="16" /><span class="btn-label">Reset password</span></button>
                                             <button class="btn btn-sm btn-icon btn-outline-secondary" title="Access: choose whose attendance @u.Name may see"
                                                     @onclick="() => OpenAccessAsync(u)"><Icon Name="eye" Size="16" /><span class="btn-label">Access</span></button>
+                                            @if (Access.IsHidden(u.Id))
+                                            {
+                                                <button class="btn btn-sm btn-icon btn-outline-success" title="Show in reports: puts them back in every report, with all their attendance"
+                                                        @onclick="() => HideAsync(u, false)"><Icon Name="chart" Size="16" /><span class="btn-label">Show in reports</span></button>
+                                            }
+                                            else
+                                            {
+                                                <button class="btn btn-sm btn-icon btn-outline-secondary" title="Hide from reports: leaves them out of the dashboard, Attendance and every report. Their punches are still recorded."
+                                                        @onclick="() => HideAsync(u, true)"><Icon Name="chart-off" Size="16" /><span class="btn-label">Hide from reports</span></button>
+                                            }
                                             @if (u.IsBlocked)
                                             {
                                                 <button class="btn btn-sm btn-icon btn-outline-success" title="Unblock sign-in: lets them sign in to this website again"
@@ -374,6 +389,11 @@
 
     private Task BlockAsync(UserRow u) =>
         RunAsync(() => Accounts.SetBlockedAsync(u.Id, !u.IsBlocked), u.IsBlocked ? $"{u.Name} can sign in again." : $"{u.Name} cannot sign in any more and is signed out.");
+
+    private Task HideAsync(UserRow u, bool hide) =>
+        RunAsync(() => Access.SetHiddenAsync(u.Id, hide), hide
+            ? $"{u.Name} is now in no report. Their punches are still recorded, so you can put them back at any time."
+            : $"{u.Name} is back in every report, with all their attendance.");
 
     private async Task OpenAccessAsync(UserRow u)
     {

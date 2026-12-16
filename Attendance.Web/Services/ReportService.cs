@@ -73,8 +73,39 @@ public sealed record PunctualitySummary(int UserId, string Code, string Name, in
 
 public sealed record DayCount(DateTime Day, int Visits, int Members);
 
-/// <summary>Attendance lists and reports, always limited to what the viewer may see.</summary>
-public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, SettingsService settings, AccessService access, ScheduleService schedule)
+/// <summary>
+/// A working day a person did not come. <paramref name="NotYet"/>: it is today and their working time is not over,
+/// so they may still come (shown, but not counted as absent).
+/// </summary>
+public sealed record AbsentDay(int UserId, string Code, string Name, DateTime Day, WorkTime Time, bool NotYet);
+
+/// <summary>A member's period: the working days they were expected, and how many of them they came.</summary>
+public sealed record AbsenceSummary(int UserId, string Code, string Name, int WorkingDays, int Present, int Absent, bool NotYet)
+{
+    /// <summary>Days present out of the working days, in percent.</summary>
+    public int Percent => WorkingDays == 0 ? 100 : (int)Math.Round(100.0 * Present / WorkingDays);
+}
+
+/// <summary>
+/// Who was absent in a period: a line per person, every absent day, the working days of the office in the period
+/// (up to today) and the holidays in it.
+/// </summary>
+public sealed record AbsenceReport(IReadOnlyList<AbsenceSummary> People, IReadOnlyList<AbsentDay> Days, int WorkingDays, IReadOnlyList<Holiday> Holidays)
+{
+    public int Absent => People.Sum(p => p.Absent);
+    public int Present => People.Sum(p => p.Present);
+    public int NotYet => People.Count(p => p.NotYet);
+
+    /// <summary>Days present out of all expected person-days, in percent (null when nobody was expected).</summary>
+    public int? Percent => Present + Absent == 0 ? null : (int)Math.Round(100.0 * Present / (Present + Absent));
+}
+
+/// <summary>
+/// Attendance lists and reports, always limited to what the viewer may see. People hidden from reports
+/// (<see cref="AccessService.Hidden"/>) are in none of them, whoever is looking.
+/// </summary>
+public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, SettingsService settings, AccessService access, ScheduleService schedule,
+    HolidayService holidays)
 {
     public const int MaxDays = 366;
 
@@ -94,7 +125,8 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         var (start, end) = Range(from, to);
         var limit = viewer.Limit(memberId);
         await using var db = await dbFactory.CreateDbContextAsync();
-        var query = db.Visits.AsNoTracking().Where(v => v.CheckIn >= start && v.CheckIn < end);
+        var hidden = access.Hidden.ToList();
+        var query = db.Visits.AsNoTracking().Where(v => v.CheckIn >= start && v.CheckIn < end && !hidden.Contains(v.UserId));
         if (limit is int id)
             query = query.Where(v => v.UserId == id);
         else if (viewer.VisibleIds is { } visible)
@@ -136,7 +168,8 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
     /// <summary>
     /// Each attended day against the member's working time: late when the first check-in is after the start, left
     /// early when the last check-out is before the end (both beyond the allowed minutes). The working time is the
-    /// one the member had on that day. Days without attendance, and people left out of the report, are not listed.
+    /// one the member had on that day. Days without attendance, people left out of the report, and visits on a
+    /// weekly day off or a holiday (nobody is expected then) are not listed.
     /// </summary>
     public async Task<List<DayPunctuality>> GetPunctualityAsync(Viewer viewer, DateTime from, DateTime to, int? memberId = null)
     {
@@ -144,7 +177,7 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
         var halfDays = (await schedule.GetHalfDaysAsync(from, to)).ToDictionary(h => (h.UserId, h.Day), h => h.Time);
         var grace = TimeSpan.FromMinutes(schedule.Current.GraceMinutes);
         var now = settings.Now;
-        return days.Where(d => !schedule.IsExempt(d.UserId))
+        return days.Where(d => !schedule.IsExempt(d.UserId) && holidays.IsWorkingDay(d.Day))
             .Select(d => Judge(d, halfDays.GetValueOrDefault((d.UserId, d.Day)) ?? schedule.UsualFor(d.UserId, d.Day), grace, now))
             .ToList();
     }
@@ -170,6 +203,76 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
             .OrderBy(s => s.Code)
             .ToList();
 
+    /// <summary>
+    /// The working days people did not come, from <paramref name="from"/> to <paramref name="to"/> (days still to
+    /// come are not counted). A working day is any day that is not a weekly day off or a holiday. A person is
+    /// expected from the day they were added (or first came, if that was earlier); someone blocked on the website
+    /// or on the machine only up to the last day they came. People left out of the report are not listed.
+    /// </summary>
+    public async Task<AbsenceReport> GetAbsenceAsync(Viewer viewer, DateTime from, DateTime to, int? memberId = null)
+    {
+        var (start, end) = Range(from, to);
+        var now = settings.Now;
+        var last = end.AddDays(-1) < now.Date ? end.AddDays(-1) : now.Date;
+        var officeDays = new List<DateTime>();
+        for (var day = start; day <= last; day = day.AddDays(1))
+        {
+            if (holidays.IsWorkingDay(day))
+                officeDays.Add(day);
+        }
+        var holidayList = holidays.Holidays(start, end.AddDays(-1));
+
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var query = db.Users.AsNoTracking().Where(u => u.Role == Roles.Staff);
+        if (viewer.Limit(memberId) is int id)
+            query = query.Where(u => u.Id == id);
+        else if (viewer.VisibleIds is { } visible)
+            query = query.Where(u => visible.Contains(u.Id));
+        var staff = (await query.OrderBy(u => u.Login).Select(u => new { u.Id, u.Login, u.Name, u.IsBlocked, u.CreatedAt }).ToListAsync())
+            .Where(u => !holidays.IsLeftOut(u.Id) && !access.IsHidden(u.Id)).ToList();
+        if (staff.Count == 0 || officeDays.Count == 0)
+            return new AbsenceReport([], [], officeDays.Count, holidayList);
+
+        var ids = staff.Select(u => u.Id).ToList();
+        var spans = await db.Visits.AsNoTracking().Where(v => ids.Contains(v.UserId)).GroupBy(v => v.UserId)
+            .Select(g => new { UserId = g.Key, First = g.Min(v => v.CheckIn), Last = g.Max(v => v.CheckIn) })
+            .ToDictionaryAsync(s => s.UserId);
+        var came = (await db.Visits.AsNoTracking().Where(v => ids.Contains(v.UserId) && v.CheckIn >= start && v.CheckIn < end)
+                .Select(v => new { v.UserId, v.CheckIn }).ToListAsync())
+            .Select(v => (v.UserId, v.CheckIn.Date)).ToHashSet();
+        var blockedOnMachine = await BridgeService.MachineBlockedIdsAsync(db);
+        var halfDays = (await schedule.GetHalfDaysAsync(start, last)).ToDictionary(h => (h.UserId, h.Day), h => h.Time);
+
+        var people = new List<AbsenceSummary>();
+        var days = new List<AbsentDay>();
+        foreach (var user in staff)
+        {
+            var span = spans.GetValueOrDefault(user.Id);
+            var expectedFrom = span is not null && span.First.Date < user.CreatedAt.Date ? span.First.Date : user.CreatedAt.Date;
+            DateTime? expectedTo = user.IsBlocked || blockedOnMachine.Contains(user.Id) ? span?.Last.Date : last;
+            var (working, present, notYet) = (0, 0, false);
+            foreach (var day in officeDays.Where(d => d >= expectedFrom && d <= expectedTo))
+            {
+                if (came.Contains((user.Id, day)))
+                {
+                    working++;
+                    present++;
+                    continue;
+                }
+                var time = halfDays.GetValueOrDefault((user.Id, day)) ?? schedule.UsualFor(user.Id, day);
+                var mayStillCome = day == now.Date && now < day + time.End.ToTimeSpan();
+                if (mayStillCome)
+                    notYet = true;
+                else
+                    working++;
+                days.Add(new AbsentDay(user.Id, user.Login, user.Name, day, time, mayStillCome));
+            }
+            if (working > 0 || notYet)
+                people.Add(new AbsenceSummary(user.Id, user.Login, user.Name, working, present, working - present, notYet));
+        }
+        return new AbsenceReport(people, days, officeDays.Count, holidayList);
+    }
+
     public static List<MemberSummary> Summarize(IEnumerable<MemberDay> days) =>
         days.GroupBy(d => d.UserId)
             .Select(g =>
@@ -184,11 +287,12 @@ public class ReportService(IDbContextFactory<AttendanceDbContext> dbFactory, Set
             .OrderBy(s => s.Code)
             .ToList();
 
-    /// <summary>Members the viewer may choose in reports: themself and whoever else they may see.</summary>
+    /// <summary>Members the viewer may choose in reports: themself and whoever else they may see (not those hidden from reports).</summary>
     public async Task<List<MemberChoice>> GetMemberChoicesAsync(Viewer viewer)
     {
         await using var db = await dbFactory.CreateDbContextAsync();
-        var query = db.Users.AsNoTracking().Where(u => u.Role == Roles.Staff);
+        var hidden = access.Hidden.ToList();
+        var query = db.Users.AsNoTracking().Where(u => u.Role == Roles.Staff && !hidden.Contains(u.Id));
         if (viewer.VisibleIds is { } visible)
             query = query.Where(u => visible.Contains(u.Id));
         return await query.OrderBy(u => u.Login).Select(u => new MemberChoice(u.Id, u.Login, u.Name)).ToListAsync();
@@ -265,6 +369,49 @@ public static class ReportExcel
             }
 
         return XlsxWriter.Write(new[] { summary, daily, visits });
+    }
+
+    private static XlsxCell H(string text) => new(text, XlsxStyle.Header);
+    private static XlsxCell T(string? text) => new(text);
+    private static XlsxCell I(int value) => new(value, XlsxStyle.Integer);
+}
+
+/// <summary>Excel file of the Absent report: a line per person, every absent day, and the holidays of the period.</summary>
+public static class AbsenceExcel
+{
+    public static string FileName(DateTime from, DateTime to, string? memberCode) =>
+        $"Absent {(memberCode is null ? "" : memberCode + " ")}{from:yyyy-MM-dd} to {to:yyyy-MM-dd}.xlsx";
+
+    public static byte[] Build(AbsenceReport report, DateTime from, DateTime to, string officeName, string? memberText, string offDaysText)
+    {
+        var period = from.Date == to.Date ? $"{from:dd-MMM-yyyy}" : $"{from:dd-MMM-yyyy} to {to:dd-MMM-yyyy}";
+
+        var summary = new XlsxSheet("Summary");
+        summary.ColumnWidths.AddRange(new double[] { 16, 26, 14, 10, 10, 14 });
+        summary.Row(new XlsxCell($"{officeName} - Absent report", XlsxStyle.Title))
+            .Row(T("Period"), T(period))
+            .Row(T("Staff"), T(memberText ?? "All staff"))
+            .Row(T("Weekly days off"), T(offDaysText))
+            .Row(T("Working days"), I(report.WorkingDays))
+            .Blank()
+            .Row(H("ID"), H("Name"), H("Working days"), H("Present"), H("Absent"), H("Attendance %"));
+        summary.FrozenRows = summary.Rows.Count;
+        foreach (var p in report.People)
+            summary.Row(T(p.Code), T(p.Name), I(p.WorkingDays), I(p.Present), I(p.Absent), I(p.Percent));
+
+        var days = new XlsxSheet("Absent days") { FrozenRows = 1 };
+        days.ColumnWidths.AddRange(new double[] { 13, 26, 18, 22, 12 });
+        days.Row(H("ID"), H("Name"), H("Date"), H("Working time"), H("Note"));
+        foreach (var d in report.Days.Where(d => !d.NotYet))
+            days.Row(T(d.Code), T(d.Name), T(d.Day.ToString("dd-MMM-yyyy ddd")), T(d.Time.Text), T(d.Time.HalfDay ? "Half day" : null));
+
+        var holidays = new XlsxSheet("Holidays") { FrozenRows = 1 };
+        holidays.ColumnWidths.AddRange(new double[] { 18, 40 });
+        holidays.Row(H("Date"), H("Holiday"));
+        foreach (var h in report.Holidays)
+            holidays.Row(T(h.Day.ToString("dd-MMM-yyyy ddd")), T(h.Name));
+
+        return XlsxWriter.Write(new[] { summary, days, holidays });
     }
 
     private static XlsxCell H(string text) => new(text, XlsxStyle.Header);

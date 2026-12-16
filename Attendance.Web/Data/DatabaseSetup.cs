@@ -53,6 +53,7 @@ public static class DatabaseSetup
         await settings.LoadAsync();
         await services.GetRequiredService<AccessService>().LoadAsync();
         await services.GetRequiredService<ScheduleService>().LoadAsync();
+        await services.GetRequiredService<HolidayService>().LoadAsync();
         if (await db.Users.AnyAsync(u => u.Role == Roles.SuperAdmin))
             return;
 

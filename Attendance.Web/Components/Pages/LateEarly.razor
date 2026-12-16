@@ -2,9 +2,10 @@
 @inject ReportService Reports
 @inject ScheduleService Schedule
 @inject SettingsService Settings
+@inject AccessService Access
 
 @* Each attended day against the working time the person had that day: who came late and who left early, and by how much.
-   People left out of the report (Settings) are not shown.
+   People left out of the report (Settings) are not shown; nor are visits on a weekly day off or a holiday.
    Both tables fold into cards on a small screen (app.css, "Tables that fold into cards"). *@
 
 <PageTitle>Late / early</PageTitle>
@@ -14,6 +15,7 @@
         <h1 class="page-title">Late / early</h1>
         <p class="page-subtitle">
             First check-in and last check-out against each person's working time@(Schedule.Current.GraceMinutes > 0 ? $" ({Schedule.Current.GraceMinutes} minutes allowed)" : "").
+            Days off and holidays are not judged.
         </p>
     </div>
     <AuthorizeView Roles="@Roles.SuperAdmin">
@@ -73,7 +75,7 @@
 {
     <div class="card">
         <div class="card-body text-muted">
-            @(Showing is int one && Schedule.IsExempt(one)
+            @(Showing is int one && (Schedule.IsExempt(one) || Access.IsHidden(one))
                 ? (one == _viewer?.UserId ? "You are not included in the Late / early report." : "This person is not included in the Late / early report.")
                 : "No attendance in this period.")
         </div>

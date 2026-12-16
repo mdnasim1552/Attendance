@@ -15,13 +15,43 @@ public sealed record AccessRule(bool Everyone, IReadOnlySet<int> People)
 /// <summary>
 /// The super admin's "who may see whose attendance" list (People page). Kept in memory and saved in the Settings
 /// table, one row per staff member who sees more than their own: key "Access:12", value "*" (everyone) or "3,5,8".
+/// Also the people hidden from every report (key "HiddenFromReports", "3,5"): their punches are still recorded, but
+/// nobody, themselves included, sees their attendance until they are put back.
 /// </summary>
 public class AccessService(IDbContextFactory<AttendanceDbContext> dbFactory)
 {
     private const string KeyPrefix = "Access:";
     private const string EveryoneValue = "*";
+    private const string HiddenKey = "HiddenFromReports";
 
     private readonly ConcurrentDictionary<int, AccessRule> _rules = new();
+    private volatile IReadOnlySet<int> _hidden = new HashSet<int>();
+
+    /// <summary>The people hidden from every report, the dashboard and the Attendance page.</summary>
+    public IReadOnlySet<int> Hidden => _hidden;
+
+    public bool IsHidden(int userId) => _hidden.Contains(userId);
+
+    /// <summary>Hides a staff member from every report, or puts them back with all their attendance. Returns an error text, or null when saved.</summary>
+    public async Task<string?> SetHiddenAsync(int userId, bool hidden)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        if (!await db.Users.AnyAsync(u => u.Id == userId && u.Role == Roles.Staff))
+            return "Choose a staff member.";
+        var all = new HashSet<int>(_hidden);
+        if (hidden)
+            all.Add(userId);
+        else
+            all.Remove(userId);
+        var value = string.Join(',', all.Order());
+        if (await db.Settings.FindAsync(HiddenKey) is { } row)
+            row.Value = value;
+        else
+            db.Settings.Add(new Setting { Key = HiddenKey, Value = value });
+        await db.SaveChangesAsync();
+        _hidden = all;
+        return null;
+    }
 
     /// <summary>What this user may see besides their own attendance.</summary>
     public AccessRule For(int userId) => _rules.GetValueOrDefault(userId, AccessRule.OwnOnly);
@@ -40,6 +70,7 @@ public class AccessService(IDbContextFactory<AttendanceDbContext> dbFactory)
             if (int.TryParse(row.Key.AsSpan(KeyPrefix.Length), out var userId) && Parse(row.Value) is { IsOwnOnly: false } rule)
                 _rules[userId] = rule;
         }
+        _hidden = Ids(await db.Settings.AsNoTracking().Where(s => s.Key == HiddenKey).Select(s => s.Value).FirstOrDefaultAsync() ?? "");
     }
 
     /// <summary>
@@ -84,9 +115,12 @@ public class AccessService(IDbContextFactory<AttendanceDbContext> dbFactory)
     {
         if (value.Trim() == EveryoneValue)
             return new AccessRule(true, new HashSet<int>());
-        var ids = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(text => int.TryParse(text, out var id) ? id : 0)
-            .Where(id => id > 0);
-        return new AccessRule(false, ids.ToHashSet());
+        return new AccessRule(false, Ids(value));
     }
+
+    private static HashSet<int> Ids(string value) =>
+        value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(text => int.TryParse(text, out var id) ? id : 0)
+            .Where(id => id > 0)
+            .ToHashSet();
 }

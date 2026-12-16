@@ -1243,6 +1243,36 @@ code {
     max-height: 420px;
 }
 
+/* Holidays (Settings): the days of the week as boxes to tick; a ticked one is a day off. */
+.day-picks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.day-pick {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.45rem 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    cursor: pointer;
+}
+
+.day-pick:hover {
+    background: var(--hover);
+}
+
+.day-pick.on {
+    border-color: var(--primary);
+    font-weight: 600;
+}
+
+.day-pick input {
+    margin: 0;
+}
+
 /* ---------- Tabs (Reports, Late / early) ---------- */
 .tabs {
     display: inline-flex;

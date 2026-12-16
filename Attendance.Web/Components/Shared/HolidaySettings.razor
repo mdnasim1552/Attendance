@@ -1,0 +1,235 @@
+@inject HolidayService Holidays
+@inject AccountService Accounts
+@inject SettingsService Settings
+@inject AccessService Access
+
+@* Settings, Holidays tab: the weekly days off, the holidays, and who the Absent report counts. *@
+
+@if (_message is not null)
+{
+    <div class="alert @(_messageIsError ? "alert-danger" : "alert-success") py-2">@_message</div>
+}
+
+<div class="row g-3">
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-body">
+                <h2 class="section-title">Weekly days off</h2>
+                <div class="section-sub">
+                    The days of the week the office is closed. Nobody is absent on them, and visits on them are not judged in
+                    <a href="late-early">Late / early</a>.
+                </div>
+                <div class="day-picks">
+                    @foreach (var day in HolidayService.WeekOrder)
+                    {
+                        <label class="day-pick @(_offDays.Contains(day) ? "on" : "")" @key="day">
+                            <input class="form-check-input" type="checkbox" checked="@_offDays.Contains(day)" @onchange="e => TickDay(day, e.Value is true)" />
+                            <span>@day</span>
+                        </label>
+                    }
+                </div>
+                <div class="setting-actions">
+                    <button class="btn btn-primary" @onclick="SaveOffDaysAsync">Save</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-body">
+                <h2 class="section-title">Add a holiday</h2>
+                <div class="section-sub">A day the office is closed, such as Victory Day or Eid. For one day, leave "To" the same as "From".</div>
+                <div class="filters">
+                    <div class="field">
+                        <label class="field-label" for="h-from">From</label>
+                        <input id="h-from" type="date" class="form-control" @bind="_from" @bind:after="() => { if (_to < _from) _to = _from; }" />
+                    </div>
+                    <div class="field">
+                        <label class="field-label" for="h-to">To</label>
+                        <input id="h-to" type="date" class="form-control" @bind="_to" />
+                    </div>
+                    <div class="field wide">
+                        <label class="field-label" for="h-name">Name</label>
+                        <input id="h-name" class="form-control" placeholder="Victory Day" maxlength="@HolidayService.MaxNameLength" @bind="_name" />
+                    </div>
+                    <button class="btn btn-outline-primary" @onclick="AddAsync">Add</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-body">
+        <div class="d-flex flex-wrap align-items-start gap-2 mb-2">
+            <div class="me-auto">
+                <h2 class="section-title">Holidays of @_year</h2>
+                <div class="section-sub">@(Shown.Count == 0 ? "None yet." : $"{Shown.Count} {(Shown.Count == 1 ? "day" : "days")}.")</div>
+            </div>
+            <select class="form-select" style="width: 7rem" aria-label="Year" @bind="_year">
+                @foreach (var year in Years)
+                {
+                    <option value="@year">@year</option>
+                }
+            </select>
+        </div>
+        @if (Shown.Count > 0)
+        {
+            <div class="table-responsive table-scroll">
+                <table class="table table-hover align-middle mb-0">
+                    <thead class="sticky-top"><tr><th>Date</th><th>Holiday</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var h in Shown)
+                        {
+                            <tr @key="h.Day">
+                                <td class="text-nowrap fw-semibold">@h.Day.ToString("ddd, dd-MMM-yyyy")</td>
+                                <td>
+                                    @h.Name
+                                    @if (Holidays.OffDays.Contains(h.Day.DayOfWeek))
+                                    {
+                                        <span class="badge-soft ms-1" title="This day is a weekly day off anyway">Weekly day off</span>
+                                    }
+                                </td>
+                                <td class="text-end">
+                                    <button class="btn btn-sm btn-icon btn-outline-danger" title="Remove @h.Name, @h.Day.ToString("dd-MMM")"
+                                            @onclick="() => RemoveAsync(h)"><Icon Name="trash" Size="16" /><span class="btn-label">Remove</span></button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-body">
+        <h2 class="section-title">Who the Absent report counts</h2>
+        <div class="section-sub">
+            Ticked people are absent when they do not come on a working day. Untick the people who are not expected every
+            day (for example directors or guards): they never appear in the <a href="absent">Absent</a> report. Their attendance is still recorded.
+        </div>
+        <div class="filters mb-2">
+            <div class="field wide">
+                <label class="field-label" for="h-search">Search</label>
+                <input id="h-search" class="form-control" placeholder="Name or ID" @bind="_search" @bind:event="oninput" />
+            </div>
+        </div>
+        <div class="choice-list tall">
+            @foreach (var s in ShownStaff)
+            {
+                <label class="choice-person" @key="s.Id">
+                    <input class="form-check-input" type="checkbox" checked="@_counted.Contains(s.Id)" @onchange="e => TickPerson(s.Id, e.Value is true)" />
+                    <PersonCell Name="@s.Name" Code="@s.Login" />
+                    <span class="choice-info">
+                        @if (Access.IsHidden(s.Id))
+                        {
+                            <span class="badge-soft warn" title="Hidden on the People page: in no report at all">Not in any report</span>
+                        }
+                        else if (!_counted.Contains(s.Id))
+                        {
+                            <span class="badge-soft warn">Not in Absent</span>
+                        }
+                    </span>
+                </label>
+            }
+            @if (ShownStaff.Count == 0)
+            {
+                <div class="text-muted text-center py-3">@(_staff.Count == 0 ? "No staff yet: they appear once the bridge sends the machine's users." : "Nobody found.")</div>
+            }
+        </div>
+        <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+            <span class="text-muted">@_counted.Count(id => !Access.IsHidden(id)) of @_staff.Count counted</span>
+            <span class="ms-auto">
+                <button class="btn btn-primary" @onclick="SavePeopleAsync">Save</button>
+            </span>
+        </div>
+    </div>
+</div>
+
+@code {
+    private string? _message;
+    private bool _messageIsError;
+
+    private readonly HashSet<DayOfWeek> _offDays = [];
+    private DateTime _from;
+    private DateTime _to;
+    private string? _name;
+    private int _year;
+
+    private List<UserRow> _staff = [];
+    private readonly HashSet<int> _counted = [];
+    private string? _search;
+
+    private List<Holiday> Shown => Holidays.Holidays(new DateTime(_year, 1, 1), new DateTime(_year, 12, 31));
+
+    /// <summary>The years to choose from: those with holidays, this year and the next.</summary>
+    private List<int> Years => Holidays.HolidayYears().Append(Settings.Today.Year).Append(Settings.Today.Year + 1).Append(_year).Distinct().Order().ToList();
+
+    private List<UserRow> ShownStaff => _staff
+        .Where(s => string.IsNullOrWhiteSpace(_search)
+            || s.Name.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+            || s.Login.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _offDays.UnionWith(Holidays.OffDays);
+        _from = _to = Settings.Today;
+        _year = Settings.Today.Year;
+        _staff = (await Accounts.GetUsersAsync(null)).Where(u => u.Role == Roles.Staff).ToList();
+        _counted.UnionWith(_staff.Where(s => !Holidays.IsLeftOut(s.Id)).Select(s => s.Id));
+    }
+
+    private void TickDay(DayOfWeek day, bool ticked)
+    {
+        if (ticked)
+            _offDays.Add(day);
+        else
+            _offDays.Remove(day);
+    }
+
+    private void TickPerson(int id, bool ticked)
+    {
+        if (ticked)
+            _counted.Add(id);
+        else
+            _counted.Remove(id);
+    }
+
+    private async Task SaveOffDaysAsync()
+    {
+        var error = await Holidays.SaveOffDaysAsync(_offDays);
+        Show(error, $"Saved. Weekly days off: {Holidays.OffDaysText}.");
+    }
+
+    private async Task AddAsync()
+    {
+        var error = await Holidays.AddHolidayAsync(_from, _to, _name);
+        Show(error, _from.Date == _to.Date ? $"Added {_name?.Trim()} on {_from:dd-MMM-yyyy}." : $"Added {_name?.Trim()} from {_from:dd-MMM} to {_to:dd-MMM-yyyy}.");
+        if (error is null)
+        {
+            _year = _from.Year;
+            _name = null;
+        }
+    }
+
+    private async Task RemoveAsync(Holiday holiday)
+    {
+        await Holidays.RemoveHolidayAsync(holiday.Day);
+        Show(null, $"Removed {holiday.Name} on {holiday.Day:dd-MMM-yyyy}: it is a working day again.");
+    }
+
+    private async Task SavePeopleAsync()
+    {
+        await Holidays.SaveLeftOutAsync(_staff.Where(s => !_counted.Contains(s.Id)).Select(s => s.Id).ToList());
+        var leftOut = _staff.Count - _counted.Count;
+        Show(null, leftOut == 0 ? "Saved. Everyone is counted in the Absent report."
+            : $"Saved. {leftOut} {(leftOut == 1 ? "person is" : "people are")} left out of the Absent report.");
+    }
+
+    private void Show(string? error, string done) =>
+        (_message, _messageIsError) = error is null ? (done, false) : (error, true);
+}

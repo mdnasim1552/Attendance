@@ -1,6 +1,7 @@
 @page "/visits"
 @inject ReportService Reports
 @inject SettingsService Settings
+@inject AccessService Access
 
 @* Every visit of the period, newest first, and how many came each day. *@
 
@@ -107,7 +108,7 @@
                     }
                     @if (_visits.Count == 0)
                     {
-                        <tr class="empty-row"><td colspan="6">@(_loaded ? "No visits in this period." : "Loading…")</td></tr>
+                        <tr class="empty-row"><td colspan="6">@(!_loaded ? "Loading…" : _viewer?.Limit(_memberId) is int one && Access.IsHidden(one) ? "Not included in the reports." : "No visits in this period.")</td></tr>
                     }
                 </tbody>
             </table>

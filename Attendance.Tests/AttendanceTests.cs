@@ -26,7 +26,8 @@ public sealed class TestApp : IDisposable, IDbContextFactory<AttendanceDbContext
         Bridge = new BridgeService(this, Settings);
         Access = new AccessService(this);
         Schedule = new ScheduleService(this);
-        Reports = new ReportService(this, Settings, Access, Schedule);
+        Holidays = new HolidayService(this);
+        Reports = new ReportService(this, Settings, Access, Schedule, Holidays);
     }
 
     public FixedTime Clock { get; }
@@ -35,6 +36,7 @@ public sealed class TestApp : IDisposable, IDbContextFactory<AttendanceDbContext
     public BridgeService Bridge { get; }
     public AccessService Access { get; }
     public ScheduleService Schedule { get; }
+    public HolidayService Holidays { get; }
     public ReportService Reports { get; }
 
     public AttendanceDbContext CreateDbContext() => new(_options);
@@ -407,6 +409,123 @@ public class BridgeTests
         Assert.NotNull(await app.Schedule.SaveSettingsAsync(app.Schedule.Current with { Times = [new(new(8, 0), new(12, 0), true)] }));
         Assert.Null(await app.Schedule.SaveSettingsAsync(app.Schedule.Current with { Times = [new(new(10, 0), new(18, 0)), new(new(8, 0), new(16, 0)), new(new(8, 0), new(16, 0))] }));
         Assert.Equal(["08:00-16:00", "10:00-18:00"], app.Schedule.Current.Times.Select(t => t.Key));
+    }
+
+    [Fact]
+    public async Task Absent_days_are_working_days_without_a_visit()
+    {
+        using var app = new TestApp(); // "now" is Thursday 10 Dec 10:00; staff are added "now"
+        await app.StaffAsync(("1", "Yasin"), ("2", "Sujon"), ("3", "Mitu"));
+        var (yasin, sujon, mitu) = (await app.UserIdAsync("M00001"), await app.UserIdAsync("M00002"), await app.UserIdAsync("M00003"));
+        DateTime Dec(int day) => new(2026, 12, day);
+        await app.PunchAsync(
+            ("1", Dec(4).AddHours(10)),                                                       // Friday: a weekly day off
+            ("1", Dec(5).AddHours(8)), ("1", Dec(7).AddHours(8)), ("1", Dec(8).AddHours(8)),  // Yasin missed Sunday the 6th
+            ("1", Dec(9).AddHours(8)), ("1", Dec(10).AddHours(8)),
+            ("2", Dec(9).AddHours(8)));                                                       // Sujon came on the 9th, not yet today
+        var admin = new Viewer(0, true, true);
+        async Task<AbsenceReport> ReportAsync(Viewer? viewer = null) => await app.Reports.GetAbsenceAsync(viewer ?? admin, Dec(1), Dec(31));
+        static (int, int, int, bool) Of(AbsenceReport report, int user) =>
+            report.People.Single(p => p.UserId == user) is var p ? (p.WorkingDays, p.Present, p.Absent, p.NotYet) : default;
+
+        // Friday is off until chosen. People count from the day they first came (or were added); days to come do not count.
+        var report = await ReportAsync();
+        Assert.Equal(9, report.WorkingDays); // 1-10 Dec without Friday the 4th
+        Assert.Equal((6, 5, 1, false), Of(report, yasin));
+        Assert.Equal((1, 1, 0, true), Of(report, sujon));  // today is not over: not in yet, not absent
+        Assert.Equal((0, 0, 0, true), Of(report, mitu));   // added today
+        Assert.Equal([(yasin, Dec(6), false), (sujon, Dec(10), true), (mitu, Dec(10), true)], report.Days.Select(d => (d.UserId, d.Day, d.NotYet)));
+        Assert.Equal((1, 6, 86), (report.Absent, report.Present, report.Percent));
+
+        // A holiday is not a working day; removing it makes it one again.
+        Assert.NotNull(await app.Holidays.AddHolidayAsync(Dec(6), Dec(6), " "));
+        Assert.NotNull(await app.Holidays.AddHolidayAsync(Dec(6), Dec(5), "Backwards"));
+        Assert.Null(await app.Holidays.AddHolidayAsync(Dec(6), Dec(6), "Founders' day"));
+        report = await ReportAsync();
+        Assert.Equal((8, "Founders' day"), (report.WorkingDays, report.Holidays.Single().Name));
+        Assert.Equal((5, 5, 0, false), Of(report, yasin));
+        Assert.Equal("Founders' day", app.Holidays.DayOff(Dec(6)));
+        var restarted = new HolidayService(app);
+        await restarted.LoadAsync();
+        Assert.Equal("Founders' day", restarted.HolidayName(Dec(6)));
+        await app.Holidays.RemoveHolidayAsync(Dec(6));
+        Assert.Equal((6, 5, 1, false), Of(await ReportAsync(), yasin));
+
+        // Visits on a day off are not judged late or early.
+        Assert.Empty(await app.Reports.GetPunctualityAsync(admin, Dec(4), Dec(4)));
+        Assert.Single(await app.Reports.GetPunctualityAsync(admin, Dec(5), Dec(5)));
+
+        // Friday and Saturday off: Yasin's Saturday no longer counts. The week keeps a working day.
+        Assert.NotNull(await app.Holidays.SaveOffDaysAsync(Enum.GetValues<DayOfWeek>()));
+        Assert.Null(await app.Holidays.SaveOffDaysAsync([DayOfWeek.Friday, DayOfWeek.Saturday]));
+        Assert.Equal((5, 4, 1, false), Of(await ReportAsync(), yasin));
+        Assert.Equal("Friday and Saturday", app.Holidays.OffDaysText);
+        Assert.Empty(await app.Reports.GetPunctualityAsync(admin, Dec(5), Dec(5)));
+        await restarted.LoadAsync();
+        Assert.True(restarted.OffDays.SetEquals([DayOfWeek.Friday, DayOfWeek.Saturday]));
+
+        // After the working time is over, not having come today is absent.
+        app.Clock.Now = new DateTimeOffset(2026, 12, 10, 11, 0, 0, TimeSpan.Zero); // 17:00 in Dhaka
+        report = await ReportAsync();
+        Assert.Equal((2, 1, 1, false), Of(report, sujon));
+        Assert.Equal((1, 0, 1, false), Of(report, mitu));
+
+        // Someone blocked is expected only up to the last day they came; someone left out is not listed.
+        Assert.Null(await app.Accounts.SetBlockedAsync(sujon, true));
+        await app.Holidays.SaveLeftOutAsync([mitu, 9999]);
+        report = await ReportAsync();
+        Assert.Equal((1, 1, 0, false), Of(report, sujon));
+        Assert.DoesNotContain(report.People, p => p.UserId == mitu);
+        await restarted.LoadAsync();
+        Assert.True(restarted.IsLeftOut(mitu) && !restarted.IsLeftOut(9999));
+
+        // A staff member sees their own absent days only.
+        var own = await ReportAsync(new Viewer(yasin, false, false));
+        Assert.Equal(yasin, own.People.Single().UserId);
+        Assert.NotEmpty(AbsenceExcel.Build(report, Dec(1), Dec(31), "Office", null, app.Holidays.OffDaysText));
+    }
+
+    [Fact]
+    public async Task People_hidden_from_reports_are_in_none_of_them_until_put_back()
+    {
+        using var app = new TestApp(); // "now" is 10 Dec 10:00, the day after Day
+        await app.StaffAsync(("1", "Yasin"), ("2", "Sujon"));
+        var (yasin, sujon) = (await app.UserIdAsync("M00001"), await app.UserIdAsync("M00002"));
+        await app.PunchAsync(("1", Day.AddHours(9)), ("1", Day.AddHours(15)), ("2", Day.AddHours(9)), ("2", Day.AddHours(15)),
+            ("1", Day.AddDays(1).AddHours(8)));
+        app.Clock.Now = new DateTimeOffset(2026, 12, 12, 11, 0, 0, TimeSpan.Zero); // Saturday 17:00: both absent today
+
+        async Task<int[]> CountsAsync(Viewer viewer, int user, int? member = null)
+        {
+            var (from, to) = (Day, Day.AddDays(3));
+            return
+            [
+                (await app.Reports.GetVisitsAsync(viewer, from, to, member)).Count(v => v.UserId == user),
+                (await app.Reports.GetDailyReportAsync(viewer, from, to, member)).Count(d => d.UserId == user),
+                (await app.Reports.GetPunctualityAsync(viewer, from, to, member)).Count(d => d.Day.UserId == user),
+                (await app.Reports.GetAbsenceAsync(viewer, from, to, member)).People.Count(p => p.UserId == user),
+                (await app.Reports.GetMemberChoicesAsync(viewer)).Count(m => m.UserId == user)
+            ];
+        }
+        var admin = new Viewer(0, true, true);
+        var himself = new Viewer(yasin, false, false);
+        int[] before = [2, 2, 2, 1, 1], none = [0, 0, 0, 0, 0], others = [1, 1, 1, 1, 1], after = [3, 3, 3, 1, 1];
+        Assert.Equal(before, await CountsAsync(admin, yasin));
+
+        Assert.NotNull(await app.Access.SetHiddenAsync(9999, true));
+        Assert.Null(await app.Access.SetHiddenAsync(yasin, true));
+        Assert.Equal(none, await CountsAsync(admin, yasin));
+        Assert.Equal(none, await CountsAsync(admin, yasin, yasin));       // also when asked for by name
+        Assert.Equal(none, await CountsAsync(himself, yasin));
+        Assert.Equal(others, await CountsAsync(admin, sujon));   // the others are unchanged
+
+        // Punches still arrive, the choice survives a restart, and putting them back shows everything.
+        await app.PunchAsync(("1", Day.AddDays(3).AddHours(8)));
+        var restarted = new AccessService(app);
+        await restarted.LoadAsync();
+        Assert.True(restarted.IsHidden(yasin) && !restarted.IsHidden(sujon));
+        Assert.Null(await app.Access.SetHiddenAsync(yasin, false));
+        Assert.Equal(after, await CountsAsync(admin, yasin));
     }
 
     [Fact]
